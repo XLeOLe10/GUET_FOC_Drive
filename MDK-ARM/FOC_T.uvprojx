@@ -747,6 +747,11 @@
               <FileType>1</FileType>
               <FilePath>../App/Board/ad2s1210.c</FilePath>
             </File>
+            <File>
+              <FileName>board_pwm.c</FileName>
+              <FileType>1</FileType>
+              <FilePath>../App/Board/board_pwm.c</FilePath>
+            </File>
           </Files>
         </Group>
         <Group>
@@ -2441,6 +2446,11 @@
               <FileName>ad2s1210.c</FileName>
               <FileType>1</FileType>
               <FilePath>../App/Board/ad2s1210.c</FilePath>
+            </File>
+            <File>
+              <FileName>board_pwm.c</FileName>
+              <FileType>1</FileType>
+              <FilePath>../App/Board/board_pwm.c</FilePath>
             </File>
           </Files>
         </Group>

@@ -1,6 +1,6 @@
 # FOC_T 项目入口
 
-当前为 [009.02 FOC 控制流程拆分](specs/009-foc-layers.md)。预定位、速度环、电流环和调制各自独立，调用顺序见[关键函数表](ARCHITECTURE.md#foc-关键函数与执行顺序)。两目标全量编译均为 0 错误、0 警告。主机命令核心与 FOC 共 1067 条断言通过，85,000 拍对比一致。尚未板测。见 [009 验证记录](validation/009-foc-layers.txt)。
+当前为 [009.03 FOC 与 PWM 硬件解耦](specs/009-foc-layers.md)。FOC 计算逻辑占空比，Board 处理相序和 CCR 写入。见[关键函数表](ARCHITECTURE.md#foc-关键函数与执行顺序)、[运行状态逻辑树](ARCHITECTURE.md#运行状态逻辑树)和[验证记录](validation/009-foc-layers.txt)。两个 Keil 目标全量构建均 0 错误、0 警告。主机命令与 FOC 共 1077 条断言通过，85,000 拍对比一致。尚未板测。
 
 上轮 008.17 的禁输出 Bench 在采样任务中成对保留速度遥测数据，借用现有空闲任务完成 CSV 格式化和串口发送。此前一次板上捕获的采样后工作段为 849.070 µs，008.16 的一次同类记录为 1150.985 µs。
 
@@ -12,7 +12,7 @@
 
 ## 当前版本与最新变化
 
-- 当前分支 `refactor/foc-layers`，基线 `Drive_V1 / 99bf9ad`。旧版本号沿用原工程记录。历史008.03为`30aa8d1`、008.02为`98f736d`、008.01为`488d481`。
+- 当前分支 `refactor/foc-layers`，基线 `Drive_V1 / 60b8314`。旧版本号沿用原工程记录。历史008.03为`30aa8d1`、008.02为`98f736d`、008.01为`488d481`。
 - 同一工程两个Keil目标、独立产物：普通FOC_T保持未确认配置；FOC_T_CommandBench使用合成测试范围并强制禁功率输出。
 - 006两目标最新增量均0错误0警告，只重编open_foc/app_runtime；新增阶段接口不授予许可，TIM1/board_safety权威保留。005的遥测格式化与Idle栈统计继续保留。
 - 006实际Core203＋FOC407断言通过；[新证据](validation/006-axis-run-phase-20261110.txt)已追加四项[截图](validation/006-axis-run-phase-20261110-watch.png)：stage=100、aligning/fault/output均0，只支持禁输出待机/演练的有限观察。

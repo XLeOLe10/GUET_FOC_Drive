@@ -2,6 +2,7 @@
 #include <stdlib.h>
 #include "tim.h"
 #include "open_foc.h"
+#include "board_pwm.h"
 
 TIM_HandleTypeDef htim1 = {2499U, {0U, 0U, 0U}};
 static unsigned int checks;
@@ -33,6 +34,25 @@ static void neutral(void)
     CHECK(htim1.ccr[0] == 1250U);
     CHECK(htim1.ccr[1] == 1250U);
     CHECK(htim1.ccr[2] == 1250U);
+}
+
+/* A synthetic timer with a different period makes hard-coded counts visible. */
+static void pwm_output_boundary(void)
+{
+    htim1.arr = 1023U;
+    BoardPWM_WriteDuty(-0.25f, 0.375f, 1.25f);
+    CHECK(htim1.ccr[0] == 51U);
+    CHECK(htim1.ccr[1] == 384U);
+    CHECK(htim1.ccr[2] == 972U);
+    BoardPWM_WriteDuty(0.75f, 0.0f, 0.25f);
+    CHECK(htim1.ccr[0] == 768U);
+    CHECK(htim1.ccr[1] == 51U);
+    CHECK(htim1.ccr[2] == 256U);
+    OpenFOC_Init();
+    CHECK(htim1.ccr[0] == 512U && htim1.ccr[1] == 512U && htim1.ccr[2] == 512U);
+    htim1.arr = 2499U;
+    OpenFOC_Stop();
+    neutral();
 }
 
 static void legacy_writes_without_command(void)
@@ -466,6 +486,7 @@ static void pi_instances_and_limits(void)
 
 int main(void)
 {
+    pwm_output_boundary();
     pi_instances_and_limits();
     alignment_to_pwm();
     closed_loop_pi_wiring();

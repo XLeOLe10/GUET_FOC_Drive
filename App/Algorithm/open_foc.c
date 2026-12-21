@@ -1,5 +1,6 @@
 #include "open_foc.h"
-#include "tim.h"
+#include "board_pwm.h"
+#include <stddef.h>
 #include "motor_config.h"
 #include "Xmath.h"
 #include <stdint.h>
@@ -17,8 +18,6 @@
 #define FOC_CURRENT_PI_U_LIMIT_DEFAULT 0.50f
 #define FOC_CURRENT_PI_I_LIMIT_DEFAULT 0.50f
 #define FOC_CURRENT_TEST_REF_LIMIT_A   0.30f
-#define FOC_DUTY_MIN                  0.05f
-#define FOC_DUTY_MAX                  0.95f
 
 #define FOC_POLE_EST_MIN_SPEED_RPM    5.0f
 #define FOC_POLE_EST_TARGET_BAND_RPM  0.5f
@@ -166,45 +165,6 @@ static void FOC_ResetPolePairEstimator(void)
     foc_pole_pair_estimate_valid = 0U;
 }
 
-/* PWM output ------------------------------------------------------------ */
-
-static void FOC_WriteDuty(float du, float dv, float dw)
-{
-    uint32_t arr = __HAL_TIM_GET_AUTORELOAD(&htim1);
-    uint32_t ccr1;
-    uint32_t ccr2;
-    uint32_t ccr3;
-
-    du = Value_Limit(du, FOC_DUTY_MAX, FOC_DUTY_MIN);
-    dv = Value_Limit(dv, FOC_DUTY_MAX, FOC_DUTY_MIN);
-    dw = Value_Limit(dw, FOC_DUTY_MAX, FOC_DUTY_MIN);
-
-    ccr1 = (uint32_t)((float)(arr + 1U) * du);
-    ccr2 = (uint32_t)((float)(arr + 1U) * dv);
-    ccr3 = (uint32_t)((float)(arr + 1U) * dw);
-
-    if (ccr1 > arr) ccr1 = arr;
-    if (ccr2 > arr) ccr2 = arr;
-    if (ccr3 > arr) ccr3 = arr;
-
-    __HAL_TIM_SET_COMPARE(&htim1, TIM_CHANNEL_1, ccr1);
-    __HAL_TIM_SET_COMPARE(&htim1, TIM_CHANNEL_2, ccr2);
-    __HAL_TIM_SET_COMPARE(&htim1, TIM_CHANNEL_3, ccr3);
-}
-
-static void FOC_WritePhaseDuty(const FOC_PhaseDuty *duty)
-{
-    /* Watch shows logical U/V/W before board mapping and CCR limits. */
-    foc_du = duty->u;
-    foc_dv = duty->v;
-    foc_dw = duty->w;
-#if MOTOR_SWAP_VW
-    FOC_WriteDuty(duty->u, duty->w, duty->v);
-#else
-    FOC_WriteDuty(duty->u, duty->v, duty->w);
-#endif
-}
-
 /* Startup and disarm ----------------------------------------------------- */
 
 static void FOC_ClearCommand(void)
@@ -247,7 +207,7 @@ void OpenFOC_Init(void)
     FOC_ClearCommand();
     FOC_ResetMotion();
     FOC_ResetPolePairEstimator();
-    FOC_WriteDuty(0.5f, 0.5f, 0.5f);
+    BoardPWM_WriteDuty(0.5f, 0.5f, 0.5f);
 }
 
 void OpenFOC_Stop(void)
@@ -258,7 +218,7 @@ void OpenFOC_Stop(void)
     foc_speed_iq_limit_a = 0.0f;
     foc_speed_step_command = 0;
     FOC_ResetMotion();
-    FOC_WriteDuty(0.5f, 0.5f, 0.5f);
+    BoardPWM_WriteDuty(0.5f, 0.5f, 0.5f);
 }
 
 /* Command and feedback handoff ------------------------------------------ */
@@ -676,7 +636,7 @@ void OpenFOC_Run_20kHz(void)
         foc_du = 0.5f;
         foc_dv = 0.5f;
         foc_dw = 0.5f;
-        FOC_WriteDuty(0.5f, 0.5f, 0.5f);
+        BoardPWM_WriteDuty(0.5f, 0.5f, 0.5f);
         return;
     }
 
@@ -695,5 +655,9 @@ void OpenFOC_Run_20kHz(void)
     }
 
     FOC_DqToDuty(&voltage, runtime.theta_e, &duty);
-    FOC_WritePhaseDuty(&duty);
+    /* Watch retains the logical duty ratios before board mapping and limits. */
+    foc_du = duty.u;
+    foc_dv = duty.v;
+    foc_dw = duty.w;
+    BoardPWM_WriteDuty(duty.u, duty.v, duty.w);
 }
