@@ -14,10 +14,13 @@ typedef enum {
     AXIS_STATE_FAULT       = AXIS_OBS_FAULT
 } AxisState;
 
-/* Init once before enabling TIM1. All other calls belong to TIM1 only.
- * frame is the command port's validated active frame, never a queued request.
- * The board and the command port retain their independent vetoes. */
+/* Init once before enabling TIM1. TaskStep runs with TIM1 excluded. */
 void AxisMachine_Init(void);
+void AxisMachine_TaskStep(void);
+AxisState AxisMachine_State(void);
+
+/* TIM1 only. frame is the command port's validated active frame, never a queued request.
+ * The board and the command port retain their independent vetoes. */
 void AxisMachine_BeginCycle(const AxisCommandFrame *frame, uint8_t calibrated,
                             uint32_t faults);
 void AxisMachine_RunSlow(void);
@@ -25,6 +28,6 @@ void AxisMachine_RunFast(void);
 void AxisMachine_Disarm(uint8_t calibrated, uint32_t faults);
 void AxisMachine_EndCycle(uint8_t permit, uint8_t calibrated, uint32_t faults);
 uint8_t AxisMachine_IsActive(void);
-AxisState AxisMachine_State(void);
+uint8_t AxisMachine_IsAligning(void);
 
 #endif

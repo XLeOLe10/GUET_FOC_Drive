@@ -168,7 +168,7 @@ static volatile uint8_t runtime_started;
 static volatile uint8_t power_pwm_prepared;
 static uint8_t speed_loop_divider;
 #if AXIS_COMMAND_BENCH_ENABLE
-static volatile uint32_t command_bench_ready; /* atomic scalar TIM1 -> appTask */
+static volatile uint32_t command_bench_ready; /* atomic scalar TIM1 -> canTask */
 volatile AppGapTrace app_gap_trace = {
     0U, UINT32_MAX, UINT32_MAX, UINT32_MAX, UINT32_MAX,
     0U, 0U, 0U, 0U, 0U, 0U, 0U, 0U
@@ -225,8 +225,8 @@ static void CaptureTaskInterval(uint32_t previous_ready, uint32_t previous_end,
     app_task_interval_trace.between_steps_cycles = entry_offset - end_offset;
     app_task_interval_trace.entry_to_edge_cycles = span - entry_offset;
 
-    /* Both details belong to the source step. The driver marker follows
-     * publication; the telemetry measurement only covers the later queue attempt. */
+    /* The driver marker follows publication. The legacy queue field stays
+     * zero because axisTask now handles telemetry independently. */
     acquisition_offset = (uint32_t)(previous_work_timing.acquisition_end_cycles - source_edge);
     if ((acquisition_offset <= end_offset) &&
         (previous_work_timing.telemetry_cycles <= end_offset - acquisition_offset))
@@ -339,7 +339,7 @@ static void CaptureReadyLoss(uint32_t previous_permit, uint32_t epoch_before,
 }
 /* READY LOSS TRACE END */
 
-/* appTask reads diagnostic mirrors on STATUS/FAULT and STOP result rereads.
+/* canTask reads diagnostic mirrors on STATUS/FAULT and STOP result rereads.
  * PRIMASK excludes TIM1 IRQ0 while copying. Mirrors can reflect different
  * publication times (e.g. fault before next permit update); never authorize
  * control from this snapshot. Fatal/NMI paths disable outputs and do not return. */
@@ -466,7 +466,7 @@ static void PreparePowerPWM(void)
 
 #if AXIS_COMMAND_BENCH_ENABLE
 /* BENCH TELEMETRY BEGIN */
-/* Single Cortex-M core: appTask is the sole producer and runs above Idle.
+/* Single Cortex-M core: axisTask is the sole producer and runs above Idle.
  * Keep the slot occupied even while Idle is preempted in the formatter/HAL. */
 enum { TELEMETRY_SLOT_FREE, TELEMETRY_SLOT_QUEUED, TELEMETRY_SLOT_EXPIRED };
 static volatile uint32_t telemetry_pending;
@@ -528,7 +528,7 @@ void AppRuntime_ServiceIdleTelemetry(void)
     }
     else
     {
-        /* appTask can increment this same counter for a later due sample. */
+        /* axisTask can increment this same counter for a later due sample. */
         uint32_t saved = __get_PRIMASK();
         __disable_irq();
         current_telemetry_drop_count++;
@@ -641,13 +641,11 @@ void AppRuntime_TaskStart(void)
     }
 }
 
-void AppRuntime_BackgroundStep(void)
+void AppRuntime_ResolverStep(void)
 {
-    uint32_t now;
 #if AXIS_COMMAND_BENCH_ENABLE
     uint32_t entry_cycles = DWT->CYCCNT;
     uint32_t gap_before = ad2s_sample_gap_count;
-    uint32_t section_started;
     AppWorkTiming work_timing;
     work_timing.telemetry_cycles = 0U;
     work_timing.diagnostic_cycles = 0U;
@@ -663,13 +661,40 @@ void AppRuntime_BackgroundStep(void)
         CaptureTaskInterval(previous_work_ready, previous_body_end_cycles, entry_cycles);
     /* TASK INTERVAL CHECK END */
     CaptureSampleGap(entry_cycles, gap_before);
-    /* Task-side sticky expiry observation prevents a stopped TIM1 consumer
-     * from seeing a wrapped raw timestamp as a new lease. No output writes. */
-    app_task_phase = 2U;
-    AxisCommandPort_ObserveTime();
-    CanLink_Poll(); /* bounded link service, after resolver sampling */
     app_task_phase = 0U;
 #endif
+    app_task_iterations++;
+#if AXIS_COMMAND_BENCH_ENABLE
+    previous_work_timing = work_timing;
+    previous_body_misses = app_task_deadline_misses;
+    previous_work_ready = (uint32_t)(CurrentMonitor_IsReady() != 0U);
+    previous_body_end_cycles = DWT->CYCCNT;
+#endif
+}
+
+#if AXIS_COMMAND_BENCH_ENABLE
+void AppRuntime_CanStep(void)
+{
+    /* Sticky expiry observation and publication have a single owner. */
+    AxisCommandPort_ObserveTime();
+    CanLink_Poll();
+}
+#endif
+
+void AppRuntime_AxisStep(void)
+{
+    uint32_t now;
+    uint32_t started;
+    uint32_t saved = __get_PRIMASK();
+    /* TIM1 has priority zero: a FreeRTOS task critical section alone would
+     * not exclude it. Only fixed-size lifecycle decisions run masked. */
+    __disable_irq();
+    started = DWT->CYCCNT;
+    AxisMachine_TaskStep();
+    __DMB();
+    RecordCriticalCycles(started);
+    __set_PRIMASK(saved);
+
 #if (BOARD_POWER_STAGE_MODE != BOARD_POWER_STAGE_DISABLED)
     if ((power_pwm_prepared == 0U) && (CurrentMonitor_IsReady() != 0U) &&
         (board_fault_mask == 0U))
@@ -684,11 +709,7 @@ void AppRuntime_BackgroundStep(void)
     {
         last_telemetry_tick = now;
 #if AXIS_COMMAND_BENCH_ENABLE
-        app_task_phase = 3U;
-        section_started = DWT->CYCCNT;
         QueueTelemetry(now);
-        work_timing.telemetry_cycles = (uint32_t)(DWT->CYCCNT - section_started);
-        app_task_phase = 0U;
 #else
         SendTelemetry();
 #endif
@@ -696,25 +717,10 @@ void AppRuntime_BackgroundStep(void)
     if ((uint32_t)(now - last_diagnostic_tick) >= APP_DIAGNOSTIC_PERIOD_MS)
     {
         last_diagnostic_tick = now;
-#if AXIS_COMMAND_BENCH_ENABLE
-        app_task_phase = 4U;
-        section_started = DWT->CYCCNT;
-#endif
         /* Full stack scanning belongs to the preemptible idle hook. */
         app_heap_free_bytes = (uint32_t)xPortGetFreeHeapSize();
         app_heap_min_free_bytes = (uint32_t)xPortGetMinimumEverFreeHeapSize();
-#if AXIS_COMMAND_BENCH_ENABLE
-        work_timing.diagnostic_cycles = (uint32_t)(DWT->CYCCNT - section_started);
-        app_task_phase = 0U;
-#endif
     }
-    app_task_iterations++;
-#if AXIS_COMMAND_BENCH_ENABLE
-    previous_work_timing = work_timing;
-    previous_body_misses = app_task_deadline_misses;
-    previous_work_ready = (uint32_t)(CurrentMonitor_IsReady() != 0U);
-    previous_body_end_cycles = DWT->CYCCNT;
-#endif
 }
 
 void AppRuntime_FastISR(void)
@@ -900,7 +906,7 @@ void AppRuntime_FastISR(void)
     BoardSafety_SetOutputsEnabled((uint8_t)(allow && active_phase));
     if (board_fault_mask != 0U) status_inhibits |= AXIS_INHIBIT_FAULT;
     AxisStatus_Publish(board_output_enabled,
-        (uint32_t)(AxisMachine_State() == AXIS_STATE_ALIGNING), status_inhibits);
+        AxisMachine_IsAligning(), status_inhibits);
     telemetry_ref_rpm = foc_speed_ref_rpm;
     telemetry_feedback_rpm = foc_speed_feedback_rpm;
     __DMB();

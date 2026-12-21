@@ -3,7 +3,7 @@
 
 /*
  * PB10 is the active-high common enable for all gate drivers. It is held low
- * during startup/current-offset calibration. appTask prepares the six PWM
+ * during startup/current-offset calibration. axisTask prepares the six PWM
  * channels after offset calibration; TIM1 alone enables PB10/MOE after checking
  * an explicit run request, fresh inputs and no latched fault.
  *

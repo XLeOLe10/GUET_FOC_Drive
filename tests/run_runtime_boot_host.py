@@ -634,7 +634,12 @@ static struct { uint32_t CYCCNT; } task_dwt;
 #define DWT (&task_dwt)
 volatile uint32_t app_task_last_cycles, app_task_max_cycles;
 static void AppRuntime_TaskStart(void) { task_start_calls++; }
-static void AppRuntime_BackgroundStep(void)
+static unsigned axis_calls, can_calls, released, worker, waited;
+static osThreadId_t axisTaskHandle = &axis_calls;
+#if AXIS_COMMAND_BENCH_ENABLE
+static osThreadId_t canTaskHandle = &can_calls;
+#endif
+static void AppRuntime_ResolverStep(void)
 {
     if (background_calls == 3U) longjmp(task_jump, 1);
     tick += body_ticks[background_calls];
@@ -688,6 +693,35 @@ void BoardSafety_Fatal(uint32_t reason)
 #if AXIS_COMMAND_BENCH_ENABLE
 #include "runtime_task_wait_under_test.h"
 #endif
+uint32_t osThreadFlagsSet(osThreadId_t id, uint32_t flags)
+{
+    CHECK(task_start_calls == 1U && flags == 1U);
+    if (id == axisTaskHandle) released |= 1U;
+#if AXIS_COMMAND_BENCH_ENABLE
+    else if (id == canTaskHandle) released |= 2U;
+#endif
+    else CHECK(0);
+    return flags;
+}
+uint32_t osThreadFlagsWait(uint32_t flags, uint32_t options, uint32_t timeout)
+{
+    CHECK(flags == 1U && options == osFlagsWaitAny && timeout == osWaitForever);
+    waited++;
+    return (released & worker) ? flags : osFlagsErrorResource;
+}
+static void AppRuntime_AxisStep(void)
+{
+    CHECK(worker == 1U && waited == 1U);
+    if (++axis_calls == 3U) longjmp(task_jump, 1);
+}
+#if AXIS_COMMAND_BENCH_ENABLE
+static void AppRuntime_CanStep(void)
+{
+    CHECK(worker == 2U && waited == 1U);
+    if (++can_calls == 3U) longjmp(task_jump, 1);
+}
+#endif
+#include "runtime_workers_under_test.h"
 #include "runtime_start_task_under_test.h"
 
 static void Reset(uint32_t now, uint32_t due, uint32_t used)
@@ -835,11 +869,28 @@ int main(void)
     Reset(100U, 101U, 1U); delay_error = osErrorParameter; ExpectFatal();
     CHECK(until_calls == 0U && delay_calls == 1U);
 #endif
+    Reset(0U, 0U, 0U);
+    worker = 1U;
+    expect_fatal = 1U;
+    if (setjmp(fatal_jump) == 0) StartAxisTask(NULL); /* wait error */
+    CHECK(fatal_reason == BOARD_FAULT_SCHEDULER && axis_calls == 0U);
     CheckStartTaskIntegration();
+    CHECK(released == (AXIS_COMMAND_BENCH_ENABLE ? 3U : 1U));
+    Reset(0U, 0U, 0U);
+    waited = 0U;
+    if (setjmp(task_jump) == 0) StartAxisTask(NULL);
+    CHECK(axis_calls == 3U && can_calls == 0U && delay_calls == 2U && tick == 2U);
 #if AXIS_COMMAND_BENCH_ENABLE
-    printf("PASS: %u bounded appTask waiting assertions (actual helper and StartAppTask)\n", assertions);
+    Reset(0U, 0U, 0U);
+    worker = 2U;
+    waited = 0U;
+    if (setjmp(task_jump) == 0) StartCanTask(NULL);
+    CHECK(can_calls == 3U && delay_calls == 2U && tick == 2U);
+#endif
+#if AXIS_COMMAND_BENCH_ENABLE
+    printf("PASS: %u bounded task startup, release and wait assertions (actual helper and StartAppTask)\n", assertions);
 #else
-    printf("PASS: %u normal appTask waiting assertions (actual unchanged StartAppTask branch)\n", assertions);
+    printf("PASS: %u normal task startup, release and wait assertions (actual StartAppTask branch)\n", assertions);
 #endif
     return 0;
 }
@@ -1479,7 +1530,14 @@ def main():
     getter_end = driver.index("\n}\n", getter_start) + 3
     publish_block = driver[publish_start:getter_start]
     getter_block = driver[getter_start:getter_end]
-    background = source.split("void AppRuntime_BackgroundStep(void)", 1)[1].split("void AppRuntime_FastISR", 1)[0]
+    background = source.split("void AppRuntime_ResolverStep(void)", 1)[1].split("\n}", 1)[0]
+    assert "CanLink_Poll" not in background and "Telemetry(" not in background
+    can = source.split("void AppRuntime_CanStep(void)", 1)[1].split("\n}", 1)[0]
+    assert can.index("AxisCommandPort_ObserveTime();") < can.index("CanLink_Poll();")
+    axis = source.split("void AppRuntime_AxisStep(void)", 1)[1].split("\n}", 1)[0]
+    assert axis.index("__disable_irq();") < axis.index("AxisMachine_TaskStep();") < axis.index("__set_PRIMASK(saved);") < axis.index("PreparePowerPWM();")
+    fast = source.split("void AppRuntime_FastISR(void)", 1)[1].split("\n}", 1)[0]
+    assert all(x not in fast for x in ("AxisMachine_TaskStep(", "osThread", "osDelay", "AD2S1210_Run_", "CanLink_Poll("))
     milestones = [background.index(token) for token in (
         "entry_cycles = DWT->CYCCNT", "AD2S1210_Run_1kHz();", "work_timing.acquisition_end_cycles = DWT->CYCCNT",
         "work_timing.acquisition_cycles =",
@@ -1538,6 +1596,11 @@ def main():
 
 
     task_source = (repo / "Core/Src/freertos.c").read_text(encoding="utf-8")
+    worker_body = task_source.split("/* USER CODE BEGIN Application */", 1)[1].split("/* APP TASK WAIT BEGIN:", 1)[0]
+    worker_body = worker_body.rsplit("#if AXIS_COMMAND_BENCH_ENABLE", 1)[0]
+    flag = next(line for line in task_source.splitlines() if line.startswith("#define WORKER_READY "))
+    (out / "runtime_workers_under_test.h").write_text(flag + "\n" + worker_body, encoding="utf-8", newline="\n")
+    log += ["Worker functions SHA256: " + hashlib.sha256(worker_body.encode()).hexdigest() + "\n"]
     task_begin = "/* APP TASK WAIT BEGIN: tested from this production block on the host. */"
     task_end = "/* APP TASK WAIT END */"
     assert task_source.count(task_begin) == task_source.count(task_end) == 1

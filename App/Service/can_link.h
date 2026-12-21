@@ -3,7 +3,7 @@
 
 #include <stdint.h>
 
-/* appTask is the only writer/user. Debug scalars are not a coherent snapshot. */
+/* canTask is the only writer/user. Debug scalars are not a coherent snapshot. */
 extern volatile uint32_t can_link_rx_count; /* accepted PINGs, not all bus frames */
 extern volatile uint32_t can_query_rx_count; /* accepted read queries, not TX success */
 extern volatile uint32_t can_link_error_count; /* observed error events, may coalesce */
@@ -41,7 +41,7 @@ typedef struct {
      * non-8-DLC discard gives UINT32_MAX. This is never control permission. */
     uint32_t last_rx_age_us;
 } CanLinkTimeDiagnostics;
-/* Writable debugger mirrors only. Private appTask state owns decisions and
+/* Writable debugger mirrors only. Private canTask state owns decisions and
  * query values; editing these fields cannot restore trusted time. */
 extern volatile CanLinkTimeDiagnostics can_link_time_diag;
 
@@ -56,7 +56,7 @@ extern volatile CanLinkTimeDiagnostics can_link_time_diag;
 
 /* Diagnostic mirrors copied without preemption, NOT one physical/control
  * sample and NOT permission to run. permit is the last published observation.
- * The provider is appTask-only, fixed-size/nonblocking, and may not change
+ * The provider is canTask-only, fixed-size/nonblocking, and may not change
  * commands, outputs or faults. A null provider fails one-shot initialization. */
 typedef struct {
     uint32_t status_word;
@@ -71,10 +71,10 @@ typedef struct {
     uint32_t run_epoch; /* Coherent current epoch observation; Submit rechecks. */
 } CanLinkReadStatus;
 typedef void (*CanLinkStatusReader)(CanLinkReadStatus *snapshot);
-/* appTask only, bounded/nonblocking. Returns 1 with a nonzero ticket only
+/* canTask only, bounded/nonblocking. Returns 1 with a nonzero ticket only
  * after the independent STOP channel accepts; otherwise 0. No start/clear. */
 typedef uint32_t (*CanLinkStopRequester)(uint32_t *ticket);
-/* Read-only, appTask, bounded; returns one CAN_TARGET_CHECK_* wire status.
+/* Read-only, canTask, bounded; returns one CAN_TARGET_CHECK_* wire status.
  * Must NOT publish/control/renew a command, or retain an approved target. */
 typedef uint8_t (*CanLinkTargetChecker)(int32_t speed_rpm, uint32_t iq_limit_ma);
 /* Read-only immutable boot identity, generated before tasks start. Returns
@@ -97,7 +97,7 @@ typedef struct {
     uint32_t control_seq;
 } CanLinkCommandReceipt;
 
-/* appTask only, bounded. Submit returns the core result (0=accepted), and a
+/* canTask only, bounded. Submit returns the core result (0=accepted), and a
  * nonzero internal sequence only on success. Receipt returns 1 after copying
  * the coherent history, or 0 on failure. Neither callback retries internally. */
 typedef uint32_t (*CanLinkCommandSubmitter)(const CanLinkCommandRequest *request,

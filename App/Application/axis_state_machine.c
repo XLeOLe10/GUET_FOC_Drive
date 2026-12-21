@@ -7,39 +7,65 @@
 typedef struct {
     AxisState current;
     AxisState previous;
-    uint16_t alignment_ticks;
+    uint32_t approved_epoch;
+    uint16_t align_until;
 } AxisStateMachine;
 
-static AxisStateMachine axis;
+typedef struct {
+    uint32_t requested_epoch;
+    uint16_t alignment_ticks;
+    uint8_t calibrated;
+    uint8_t fault_latched;
+} AxisProgress;
 
-uint8_t AxisMachine_IsActive(void)
-{
-    return (uint8_t)((axis.current == AXIS_STATE_ALIGNING) ||
-                     (axis.current == AXIS_STATE_RUNNING));
-}
-
-static void TransitionTo(AxisState next)
-{
-    if (axis.current != next)
-    {
-        axis.previous = axis.current;
-        axis.current = next;
-        axis.alignment_ticks = 0U;
-    }
-    /* Legacy Watch values are projections, never transition requests. */
-    foc_aligning = (uint8_t)(axis.current == AXIS_STATE_ALIGNING);
-    foc_run_request = AxisMachine_IsActive();
-}
+/* Task writes axis, TIM1 writes progress. The task excludes TIM1 for the
+ * complete read/decision/publication. No RTOS calls or controller writes. */
+static volatile AxisStateMachine axis;
+static volatile AxisProgress progress;
+static uint8_t executing; /* TIM1 only, never inferred from Watch mirrors. */
 
 void AxisMachine_Init(void)
 {
     axis.current = AXIS_STATE_BOOT;
     axis.previous = AXIS_STATE_BOOT;
-    axis.alignment_ticks = 0U;
+    axis.approved_epoch = 0U;
+    axis.align_until = 0U;
+    progress.requested_epoch = 0U;
+    progress.alignment_ticks = 0U;
+    progress.calibrated = 0U;
+    progress.fault_latched = 0U;
+    executing = 0U;
     foc_run_request = 0U;
     foc_aligning = 0U;
     OpenFOC_Init();
     OpenFOC_ApplyCommand(NULL);
+}
+
+void AxisMachine_TaskStep(void)
+{
+    AxisState next;
+    uint32_t approval = 0U;
+    if (progress.fault_latched != 0U)
+        next = AXIS_STATE_FAULT;
+    else if (progress.calibrated == 0U)
+        next = AXIS_STATE_CALIBRATING;
+    else if (progress.requested_epoch == 0U)
+        next = AXIS_STATE_IDLE;
+    else
+    {
+        /* Authorize a fixed alignment followed by closed loop for ONE run.
+         * TIM1 executes the boundary without waiting for another task wake. */
+        approval = progress.requested_epoch;
+        next = (progress.alignment_ticks < AXIS_ALIGN_SLOW_TICKS)
+             ? AXIS_STATE_ALIGNING : AXIS_STATE_RUNNING;
+    }
+    if (axis.current != next)
+    {
+        axis.previous = axis.current;
+        axis.current = next;
+    }
+    axis.align_until = AXIS_ALIGN_SLOW_TICKS;
+    axis.approved_epoch = approval;
 }
 
 AxisState AxisMachine_State(void)
@@ -47,96 +73,94 @@ AxisState AxisMachine_State(void)
     return axis.current;
 }
 
+uint8_t AxisMachine_IsActive(void)
+{
+    return executing;
+}
+
+uint8_t AxisMachine_IsAligning(void)
+{
+    return (uint8_t)(executing && (progress.alignment_ticks < axis.align_until));
+}
+
 void AxisMachine_Disarm(uint8_t calibrated, uint32_t faults)
 {
-    /* Hardware shutdown is handled independently, before the control reset.
-     * Repeated idle ticks must not repeatedly perform STOP or write CCR here. */
-    if (AxisMachine_IsActive() != 0U)
-    {
-        OpenFOC_Stop();
-    }
+    if (executing != 0U) OpenFOC_Stop();
+    executing = 0U;
+    progress.requested_epoch = 0U;
+    progress.alignment_ticks = 0U;
+    progress.calibrated = calibrated;
+    if (faults != 0U) progress.fault_latched = 1U;
     OpenFOC_ApplyCommand(NULL);
-    if ((faults != 0U) || (axis.current == AXIS_STATE_FAULT))
-        TransitionTo(AXIS_STATE_FAULT);
-    else
-        TransitionTo(calibrated ? AXIS_STATE_IDLE : AXIS_STATE_CALIBRATING);
+    foc_run_request = 0U;
+    foc_aligning = 0U;
 }
 
 void AxisMachine_BeginCycle(const AxisCommandFrame *frame, uint8_t calibrated,
                             uint32_t faults)
 {
-    if ((faults != 0U) || (axis.current == AXIS_STATE_FAULT) ||
-        (calibrated == 0U) || (frame == NULL))
+    if ((faults != 0U) || (progress.fault_latched != 0U) ||
+        (calibrated == 0U) || (frame == NULL) || (frame->run_epoch == 0U))
     {
         AxisMachine_Disarm(calibrated, faults);
         return;
     }
 
-    /* An UPDATE alone can never start a disarmed axis. */
-    if ((AxisMachine_IsActive() == 0U) && (frame->opcode != AXIS_CMD_START))
+    /* The command port advances run_epoch on revocation, never reuses it.
+     * Only START can open a request. UPDATE may refresh that same run. */
+    if (progress.requested_epoch != frame->run_epoch)
     {
-        AxisMachine_Disarm(calibrated, faults);
-        return;
+        AxisMachine_Disarm(calibrated, 0U);
+        if (frame->opcode != AXIS_CMD_START) return;
+        progress.requested_epoch = frame->run_epoch;
     }
+    if (axis.approved_epoch != frame->run_epoch) return;
 
-    /* The port checks START/UPDATE ordering. A repeated active frame or an
-     * UPDATE must never restart the counter. START can precede a slow tick. */
+    /* Consume the live validated frame, never an old task-side copy. */
     OpenFOC_ApplyCommand(frame);
-    TransitionTo(axis.current == AXIS_STATE_RUNNING ? AXIS_STATE_RUNNING : AXIS_STATE_ALIGNING);
+    executing = 1U;
+    foc_run_request = 1U;
+    foc_aligning = AxisMachine_IsAligning();
 }
 
 void AxisMachine_RunSlow(void)
 {
-    foc_speed_step_command = 0; /* Ignore the legacy Watch request in all phases. */
-    switch (axis.current)
+    foc_speed_step_command = 0;
+    if (executing == 0U)
     {
-        case AXIS_STATE_ALIGNING:
-            if (axis.alignment_ticks == 0U) OpenFOC_BeginAlignment();
-            OpenFOC_StepAlignment();
-            axis.alignment_ticks++;
-            if (axis.alignment_ticks == AXIS_ALIGN_SLOW_TICKS)
-            {
-                OpenFOC_FinishAlignment();
-                TransitionTo(AXIS_STATE_RUNNING);
-            }
-            /* Current PI can run this tick. Speed PI waits until the next. */
-            break;
-        case AXIS_STATE_RUNNING:
-            OpenFOC_Ramp_1ms();
-            break;
-        case AXIS_STATE_CALIBRATING:
-        case AXIS_STATE_IDLE:
-            OpenFOC_ResetMotion();
-            break;
-        default:
-            break;
+        if (progress.fault_latched == 0U) OpenFOC_ResetMotion();
+        return;
     }
+    if (AxisMachine_IsAligning() != 0U)
+    {
+        if (progress.alignment_ticks == 0U) OpenFOC_BeginAlignment();
+        OpenFOC_StepAlignment();
+        progress.alignment_ticks++;
+        if (progress.alignment_ticks == axis.align_until)
+        {
+            OpenFOC_FinishAlignment();
+            foc_aligning = 0U;
+        }
+        /* Current PI can run this tick. Speed PI waits until the next. */
+        return;
+    }
+    OpenFOC_Ramp_1ms();
 }
 
 void AxisMachine_RunFast(void)
 {
     OpenFOC_EnforceCommandLimit();
-    switch (axis.current)
-    {
-        case AXIS_STATE_ALIGNING:
-            OpenFOC_Run_20kHz(1U);
-            break;
-        case AXIS_STATE_RUNNING:
-            OpenFOC_Run_20kHz(0U);
-            break;
-        default:
-            OpenFOC_WriteNeutral();
-            break;
-    }
+    if (executing != 0U)
+        OpenFOC_Run_20kHz(AxisMachine_IsAligning());
+    else
+        OpenFOC_WriteNeutral();
 }
 
-/* The board has already applied the final veto. Never restart here. */
+/* The board has already applied the final veto. Cancel pending requests too. */
 void AxisMachine_EndCycle(uint8_t permit, uint8_t calibrated, uint32_t faults)
 {
-    if (((permit == 0U) && (AxisMachine_IsActive() != 0U)) ||
-        ((axis.current == AXIS_STATE_CALIBRATING) && (calibrated != 0U)) ||
-        ((faults != 0U) && (axis.current != AXIS_STATE_FAULT)))
-    {
+    progress.calibrated = calibrated;
+    if (((permit == 0U || calibrated == 0U) && (progress.requested_epoch != 0U)) ||
+        ((faults != 0U) && (progress.fault_latched == 0U)))
         AxisMachine_Disarm(calibrated, faults);
-    }
 }

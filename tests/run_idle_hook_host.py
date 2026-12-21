@@ -58,7 +58,7 @@ def main():
         common.append(declarations[0])
     telemetry = ("\n".join(common) + "\n#if AXIS_COMMAND_BENCH_ENABLE\n" + bench_telemetry
                  + "\n#else\n" + normal_telemetry.group() + "\n#endif\n")
-    background = runtime.split("void AppRuntime_BackgroundStep(void)\n{", 1)[1].split("\n}", 1)[0]
+    background = runtime.split("void AppRuntime_AxisStep(void)\n{", 1)[1].split("\n}", 1)[0]
     cadence = background[background.index("    if ((uint32_t)(now - last_telemetry_tick)"):
                          background.index("    if ((uint32_t)(now - last_diagnostic_tick)")]
     require(cadence.count("QueueTelemetry(now);") == 1 and cadence.count("SendTelemetry();") == 1,
