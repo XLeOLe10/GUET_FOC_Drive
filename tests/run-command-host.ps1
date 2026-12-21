@@ -21,7 +21,7 @@ try {
     if ($LASTEXITCODE -ne 0) { throw 'FOC requires a hardware header' }
     Write-Output 'PASS: open_foc.c compiles without HAL or register stubs'
     & $Compiler -std=c99 -Wall -Wextra -Werror -I tests/host_stubs -I App/Application -I App/Algorithm -I App/Common -I App/Service -I App/Board -I Core/Inc `
-        tests/open_foc_command_host.c App/Algorithm/open_foc.c App/Algorithm/foc_pi.c App/Application/axis_command_core.c `
+        tests/open_foc_command_host.c App/Algorithm/open_foc.c App/Algorithm/foc_pi.c App/Application/axis_state_machine.c App/Application/axis_status.c App/Application/axis_command_core.c `
         App/Common/Xmath.c App/Board/board_pwm.c -o build/command-host/open_foc_command_host.exe
     if ($LASTEXITCODE -ne 0) { throw 'FOC integration HOST compile failed' }
     & './build/command-host/open_foc_command_host.exe'

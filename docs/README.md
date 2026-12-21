@@ -1,6 +1,6 @@
 # FOC_T 项目入口
 
-当前为 [009.03 FOC 与 PWM 硬件解耦](specs/009-foc-layers.md)。FOC 计算逻辑占空比，Board 处理相序和 CCR 写入。见[关键函数表](ARCHITECTURE.md#foc-关键函数与执行顺序)、[运行状态逻辑树](ARCHITECTURE.md#运行状态逻辑树)和[验证记录](validation/009-foc-layers.txt)。两个 Keil 目标全量构建均 0 错误、0 警告。主机命令与 FOC 共 1077 条断言通过，85,000 拍对比一致。尚未板测。
+当前为 [006.02 统一 Axis 运行状态机](specs/006-axis-run-phase.md)。TIM1 内的 Axis 管理运行阶段，FOC 执行算法，状态字按实际输出更新。RTOS 任务与采样节拍保持原样。见[运行状态逻辑树](ARCHITECTURE.md#运行状态逻辑树)与[追加验证记录](validation/006-axis-run-phase-20261110.txt)。两个 Keil 目标全量编译均为 0 错误、0 警告。主机命令与 Axis/FOC 共 1119 条断言通过，85,000 拍对比一致。尚未板测。
 
 上轮 008.17 的禁输出 Bench 在采样任务中成对保留速度遥测数据，借用现有空闲任务完成 CSV 格式化和串口发送。此前一次板上捕获的采样后工作段为 849.070 µs，008.16 的一次同类记录为 1150.985 µs。
 
@@ -12,10 +12,10 @@
 
 ## 当前版本与最新变化
 
-- 当前分支 `refactor/foc-layers`，基线 `Drive_V1 / 60b8314`。旧版本号沿用原工程记录。历史008.03为`30aa8d1`、008.02为`98f736d`、008.01为`488d481`。
+- 当前分支 `refactor/foc-layers`，基线 `Drive_V1 / 6d696a8`。旧版本号沿用原工程记录。历史008.03为`30aa8d1`、008.02为`98f736d`、008.01为`488d481`。
 - 同一工程两个Keil目标、独立产物：普通FOC_T保持未确认配置；FOC_T_CommandBench使用合成测试范围并强制禁功率输出。
-- 006两目标最新增量均0错误0警告，只重编open_foc/app_runtime；新增阶段接口不授予许可，TIM1/board_safety权威保留。005的遥测格式化与Idle栈统计继续保留。
-- 006实际Core203＋FOC407断言通过；[新证据](validation/006-axis-run-phase-20261110.txt)已追加四项[截图](validation/006-axis-run-phase-20261110-watch.png)：stage=100、aligning/fault/output均0，只支持禁输出待机/演练的有限观察。
+- 历史 006.01 两目标增量均0错误0警告，只重编open_foc/app_runtime；新增阶段接口不授予许可，TIM1/board_safety权威保留。005的遥测格式化与Idle栈统计继续保留。
+- 历史 006.01 实际Core203＋FOC407断言通过；[新证据](validation/006-axis-run-phase-20261110.txt)已追加四项[截图](validation/006-axis-run-phase-20261110-watch.png)：stage=100、aligning/fault/output均0，只支持禁输出待机/演练的有限观察。
 - 008.03协议70347断言、服务58场景2475断言；core203＋FOC407、端口/演练/安全431断言与9配置通过。两个目标增量0错误0警告；008.03三组回包和三项Watch获用户确认，HW PASS（有限）。
 - 008.04身份HOST3576、协议84080、服务70场景4868断言通过；两目标增量0错误0警告。新增7个生成RNG文件及1个HOST脚本，没有新增业务模块/任务；两轮HW有限通过，第二轮只有首组截图与按清单文字确认，详见10.8。
 - 008.05在原core/port扩展12 B处理记录，原Snapshot72 B不变；新增文件0。HOST core612＋FOC407、端口/演练/安全717＋9配置、协议84080/服务4868断言通过；两目标增量0错误0警告；805版本回包有限通过，内部回执/临界区仍未板验。
@@ -42,7 +42,7 @@
 | 事项 | 下一步 / 证据边界 | 回链 |
 | --- | --- | --- |
 | 007验证边界 | 1 Hz PING/PONG及四项异常计数观察已通过；适配器版本/隔离/终端、实际时钟/电气裕量、精确统计、异常帧/满负载及最坏栈仍未独立验收 | [007](specs/007-can-link-bringup.md) |
-| 006证据边界 | 四项禁输出观察通过；Getter的实际TIM1/临界区最坏开销未测，ALIGN/CLOSED转换仅HOST验证 | [006](specs/006-axis-run-phase.md) |
+| 006证据边界 | 006.01 四项禁输出观察仅适用于旧版。006.02 尚未板测，需核对 TIM1 最坏耗时、栈和输出权限 | [006](specs/006-axis-run-phase.md) |
 | 005证据边界 | 本轮禁输出演练及空闲统计观察已收尾；发布临界区、物理输出、完整IRQ最坏耗时及长期稳定性仍未验收 | [005](specs/005-command-handoff.md) |
 | 完整时序与资源 | 停止路径不代表闭环最坏耗时；MSP、嵌套IRQ、完整关中断时长、最坏任务栈仍待验证 | [001](specs/001-rtos-preflight.md)、[架构](ARCHITECTURE.md) |
 | 实际输出与保护 | EN/MOE/PWM、死区、真实关断延迟、故障注入及运行态未验收；Break关闭，AD2S器件故障仍仅诊断 | [001](specs/001-rtos-preflight.md)、[002](specs/002-axis-status-observer.md) |

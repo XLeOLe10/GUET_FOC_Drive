@@ -11,7 +11,6 @@
 #define FOC_SPEED_TS                  0.001f
 #define FOC_ALIGN_U_DEFAULT           0.05f
 #define FOC_ALIGN_U_MAX               0.05f
-#define FOC_ALIGN_TIME_MS             1200U
 #define FOC_SPEED_RAMP_RPM_PER_MS     0.20f  /* 200 rpm/s: 0 -> 100 rpm in about 0.5 s */
 
 #define FOC_U_LIMIT                   1.0f
@@ -32,7 +31,6 @@ typedef struct
 {
     float speed_rpm;
     float iq_limit_a;
-    uint8_t run;
 } FOC_Command;
 
 typedef struct
@@ -51,10 +49,7 @@ typedef struct
     float open_loop_theta_e;
     float ramped_speed_ref_rpm;
     float pole_estimate_last_speed_rpm;
-    uint32_t align_ms_left;
     uint16_t pole_estimate_stable_ms;
-    uint8_t enable;
-    uint8_t run_was_requested;
 } FOC_Runtime;
 
 /* Local to one fast tick. The PI controllers never write PWM registers. */
@@ -169,19 +164,14 @@ static void FOC_ResetPolePairEstimator(void)
 
 static void FOC_ClearCommand(void)
 {
-    command.run = 0U;
     command.speed_rpm = 0.0f;
     command.iq_limit_a = 0.0f;
-    foc_run_request = 0U;
 }
 
 /* Shared by init, STOP and idle slow ticks. An idle tick does not write CCR. */
-static void FOC_ResetMotion(void)
+void OpenFOC_ResetMotion(void)
 {
-    runtime.run_was_requested = 0U;
-    runtime.align_ms_left = FOC_ALIGN_TIME_MS;
     runtime.ramped_speed_ref_rpm = 0.0f;
-    foc_aligning = 0U;
     foc_speed_ref_rpm = 0.0f;
     foc_current_rpm = 0.0f;
     foc_open_loop_electrical_rpm = 0.0f;
@@ -201,11 +191,10 @@ void OpenFOC_Init(void)
     feedback.current_valid = 0U;
     runtime.theta_e = 0.0f;
     runtime.open_loop_theta_e = 0.0f;
-    runtime.enable = 1U;
     foc_control_state_request = FOC_CONTROL_CURRENT_LOOP;
     foc_control_state_active = FOC_CONTROL_CURRENT_LOOP;
     FOC_ClearCommand();
-    FOC_ResetMotion();
+    OpenFOC_ResetMotion();
     FOC_ResetPolePairEstimator();
     BoardPWM_WriteDuty(0.5f, 0.5f, 0.5f);
 }
@@ -217,54 +206,36 @@ void OpenFOC_Stop(void)
     foc_speed_target_rpm = 0.0f;
     foc_speed_iq_limit_a = 0.0f;
     foc_speed_step_command = 0;
-    FOC_ResetMotion();
+    OpenFOC_ResetMotion();
     BoardPWM_WriteDuty(0.5f, 0.5f, 0.5f);
 }
 
 /* Command and feedback handoff ------------------------------------------ */
 
-FOC_RunPhase OpenFOC_GetRunPhase(void)
-{
-    /* A preloaded alignment duration while idle is not active alignment.
-     * No second writable state is introduced; TIM1 owns both private inputs. */
-    if (command.run == 0U) return FOC_PHASE_IDLE;
-    return (runtime.align_ms_left != 0U) ? FOC_PHASE_ALIGNING : FOC_PHASE_CLOSED_LOOP;
-}
-
+/* Axis selects the operation. Only targets and their mirrors live here. */
 void OpenFOC_ApplyCommand(const AxisCommandFrame *frame)
 {
     if (frame == NULL)
     {
-        if (command.run != 0U) OpenFOC_Stop();
+        FOC_ClearCommand();
     }
     else
     {
-        if (command.run == 0U)
-        {
-            /* START immediately establishes a fresh alignment, even if the
-             * next 1 ms divider boundary has not arrived yet. */
-            runtime.run_was_requested = 0U;
-            runtime.align_ms_left = FOC_ALIGN_TIME_MS;
-        }
         command.speed_rpm = frame->speed_target_rpm;
         command.iq_limit_a = frame->iq_limit_a;
-        command.run = 1U;
         foc_control_state_active = FOC_CONTROL_SPEED_CURRENT_LOOP;
     }
-    foc_run_request = command.run;
     foc_control_state_request = FOC_CONTROL_SPEED_CURRENT_LOOP;
     foc_speed_target_rpm = command.speed_rpm;
     foc_speed_iq_limit_a = command.iq_limit_a;
     foc_speed_step_command = 0;
-    /* Also refresh an already-idle NULL command; Watch is not the authority. */
-    foc_aligning = (uint8_t)(OpenFOC_GetRunPhase() == FOC_PHASE_ALIGNING);
 }
 
 void OpenFOC_EnforceCommandLimit(void)
 {
     /* Called each fast cycle AFTER the optional slow PI, BEFORE current PI.
      * This clamps requested Iq, not measured phase current or alignment Id. */
-    float limit = command.run != 0U ? command.iq_limit_a : 0.0f;
+    float limit = command.iq_limit_a;
     foc_iq_ref_a = AxisCommand_ClampIq(foc_iq_ref_a, limit);
     foc_control.speed.output = AxisCommand_ClampIq(foc_control.speed.output, limit);
     foc_control.speed.integral = AxisCommand_ClampIq(foc_control.speed.integral, limit);
@@ -341,16 +312,12 @@ static void FOC_EnterMode(FOC_ControlState mode, float initial_angle)
     }
 }
 
-static void FOC_BeginRun(FOC_ControlState mode)
+void OpenFOC_BeginAlignment(void)
 {
-    runtime.run_was_requested = 1U;
-    FOC_EnterMode(mode, 0.0f);
-    /* Only the legacy open-loop test skips alignment. */
-    runtime.align_ms_left = (mode == FOC_CONTROL_RESOLVER_OPEN_LOOP_TEST) ?
-                            0U : FOC_ALIGN_TIME_MS;
+    FOC_EnterMode(FOC_CONTROL_SPEED_CURRENT_LOOP, 0.0f);
 }
 
-static void FOC_FinishAlignment(void)
+void OpenFOC_FinishAlignment(void)
 {
     if (foc_control_state_active == FOC_CONTROL_RESOLVER_OPEN_LOOP_TEST)
     {
@@ -369,20 +336,13 @@ static void FOC_FinishAlignment(void)
         runtime.ramped_speed_ref_rpm = foc_speed_feedback_rpm;
     }
     runtime.open_loop_theta_e = 0.0f;
-    foc_aligning = 0U;
 }
 
-static void FOC_StepAlignment(void)
+void OpenFOC_StepAlignment(void)
 {
-    runtime.align_ms_left--;
-    foc_aligning = 1U;
     foc_iq_ref_a = 0.0f;
     foc_uq_ff = 0.0f;
     foc_open_loop_electrical_rpm = 0.0f;
-    if (runtime.align_ms_left == 0U)
-    {
-        FOC_FinishAlignment();
-    }
 }
 
 static void FOC_RampSpeed(float target_rpm)
@@ -506,26 +466,6 @@ void OpenFOC_Ramp_1ms(void)
 {
     /* Validated frames currently select only the cascaded speed/current loop. */
     const FOC_ControlState requested_state = FOC_CONTROL_SPEED_CURRENT_LOOP;
-    if (runtime.enable == 0U) return;
-    foc_speed_step_command = 0;
-
-    if (command.run == 0U)
-    {
-        FOC_ResetMotion();
-        return;
-    }
-    if (runtime.run_was_requested == 0U)
-    {
-        FOC_BeginRun(requested_state);
-    }
-    if (runtime.align_ms_left > 0U)
-    {
-        FOC_StepAlignment();
-        /* The last alignment tick releases fast PI. Speed PI waits one tick. */
-        return;
-    }
-
-    foc_aligning = 0U;
     if (requested_state != foc_control_state_active)
     {
         FOC_EnterMode(requested_state, runtime.theta_e);
@@ -536,11 +476,6 @@ void OpenFOC_Ramp_1ms(void)
         case FOC_CONTROL_RESOLVER_OPEN_LOOP_TEST: FOC_RunResolverTest(); break;
         default:                                  FOC_SetTestCurrent();  break;
     }
-}
-
-void OpenFOC_Run_1ms(void)
-{
-    OpenFOC_Ramp_1ms();
 }
 
 /* Fast control: produce one normalized dq voltage per valid TIM1 tick. */
@@ -625,22 +560,26 @@ static void FOC_DqToDuty(const FOC_DqVoltage *voltage, float angle,
     duty->w = uc + offset;
 }
 
-void OpenFOC_Run_20kHz(void)
+void OpenFOC_WriteNeutral(void)
+{
+    foc_du = 0.5f;
+    foc_dv = 0.5f;
+    foc_dw = 0.5f;
+    BoardPWM_WriteDuty(0.5f, 0.5f, 0.5f);
+}
+
+void OpenFOC_Run_20kHz(uint8_t align)
 {
     FOC_DqVoltage voltage;
     FOC_PhaseDuty duty;
 
-    if ((runtime.enable == 0U) || (command.run == 0U) ||
-        (feedback.current_valid == 0U))
+    if (feedback.current_valid == 0U)
     {
-        foc_du = 0.5f;
-        foc_dv = 0.5f;
-        foc_dw = 0.5f;
-        BoardPWM_WriteDuty(0.5f, 0.5f, 0.5f);
+        OpenFOC_WriteNeutral();
         return;
     }
 
-    if (runtime.align_ms_left > 0U)
+    if (align != 0U)
     {
         FOC_AlignmentVoltage(&voltage);
     }

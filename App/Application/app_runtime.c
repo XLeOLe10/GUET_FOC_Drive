@@ -3,6 +3,7 @@
 #include "rng.h"
 #include "app_policy.h"
 #include "axis_status.h"
+#include "axis_state_machine.h"
 #include "axis_command.h"
 #include "board_config.h"
 #if AXIS_COMMAND_BENCH_ENABLE
@@ -593,11 +594,10 @@ void AppRuntime_Init(void)
     {
         BoardSafety_Fatal(BOARD_FAULT_SENSOR_INIT);
     }
-    OpenFOC_Init();
+    AxisMachine_Init();
     OpenFOC_SetUqVoltageNorm(CURRENT_LOOP_UQ_FF_NORM);
     foc_uq_open_loop_norm = RESOLVER_TEST_UQ_NORM;
     AxisCommandPort_Init();
-    OpenFOC_ApplyCommand(NULL);
     /* Actual center-aligned period = 2*ARR*(PSC+1) CPU clocks (both 200 MHz). */
     foc_isr_budget_cycles = 2U * htim1.Init.Period * (htim1.Init.Prescaler + 1U);
     feedback_age_limit_cycles = (SystemCoreClock / 1000U) * APP_FEEDBACK_MAX_AGE_MS;
@@ -722,6 +722,7 @@ void AppRuntime_FastISR(void)
     AD2S1210_FeedbackSnapshot snapshot;
     const AxisCommandFrame *command_frame;
     uint8_t command_permit;
+    uint8_t active_phase;
     uint32_t started = DWT->CYCCNT;
     uint32_t before;
     uint32_t now_ms;
@@ -758,7 +759,6 @@ void AppRuntime_FastISR(void)
 #endif
     if (board_fault_mask != 0U)
     {
-        foc_run_request = 0U;
         BoardSafety_DisableOutputs();
     }
 #if AXIS_COMMAND_BENCH_ENABLE
@@ -786,7 +786,6 @@ void AppRuntime_FastISR(void)
     if ((board_output_enabled != 0U) && (feedback_ok == 0U))
     {
         BoardSafety_LatchFault(BOARD_FAULT_FEEDBACK);
-        foc_run_request = 0U;
     }
     /* Whole command handoff precedes every slow/fast control calculation.
      * START before readiness is rejected now, never deferred into auto-start. */
@@ -802,14 +801,14 @@ void AppRuntime_FastISR(void)
         ready_current, feedback_ok, ready_fault, ready_lockout);
     command_frame = AxisCommandPort_BeginCycle(now_ms, command_bench_ready);
     command_permit = (uint8_t)(command_frame != NULL);
-    OpenFOC_ApplyCommand(NULL);
+    AxisMachine_BeginCycle(NULL, ready_current, board_fault_mask);
 #else
     command_frame = AxisCommandPort_BeginCycle(now_ms,
         (uint32_t)APP_CAN_ENABLE(1U, power_pwm_prepared,
             CurrentMonitor_IsReady(), feedback_ok, board_fault_mask,
             resolver_dynamic_test_lockout_active));
     command_permit = (uint8_t)(command_frame != NULL);
-    OpenFOC_ApplyCommand(command_frame);
+    AxisMachine_BeginCycle(command_frame, CurrentMonitor_IsReady(), board_fault_mask);
 #endif
     if (board_fault_mask == 0U)
     {
@@ -818,7 +817,7 @@ void AppRuntime_FastISR(void)
         if (speed_loop_divider >= 20U)
         {
             speed_loop_divider = 0U;
-            OpenFOC_Ramp_1ms();
+            AxisMachine_RunSlow();
         }
     }
 
@@ -851,7 +850,7 @@ void AppRuntime_FastISR(void)
             BoardSafety_LatchFault(reason);
             AxisCommandPort_RejectActive(AXIS_CMD_FAULT);
             command_permit = 0U;
-            OpenFOC_ApplyCommand(NULL);
+            AxisMachine_Disarm(CurrentMonitor_IsReady(), board_fault_mask);
 #if AXIS_COMMAND_BENCH_ENABLE
             /* Freeze the driver's actual failed check only AFTER normal
              * fault/disarm. No live ADC flags are reread here. */
@@ -868,9 +867,11 @@ void AppRuntime_FastISR(void)
         /* All control-state writes stay in this ISR after startup. */
         OpenFOC_SetCurrentFeedback(monitor_id_a, monitor_iq_a,
             (uint8_t)((CurrentMonitor_IsReady() != 0U) && (sample_ok != 0U)));
-        OpenFOC_EnforceCommandLimit();
-        OpenFOC_Run_20kHz();
+        AxisMachine_RunFast();
     }
+
+    /* State can veto output, never grant permission. TIM1 is the sole writer. */
+    active_phase = AxisMachine_IsActive();
 
     /* Observe existing prerequisites. This diagnostic has no control authority. */
     if (axis_command_configured == 0U) status_inhibits |= AXIS_INHIBIT_COMMAND_CONFIG;
@@ -896,10 +897,10 @@ void AppRuntime_FastISR(void)
     allow = (uint8_t)APP_CAN_ENABLE(command_permit, power_pwm_prepared,
         CurrentMonitor_IsReady(), (uint8_t)(feedback_ok && sample_ok),
         board_fault_mask, resolver_dynamic_test_lockout_active);
-    BoardSafety_SetOutputsEnabled(allow);
+    BoardSafety_SetOutputsEnabled((uint8_t)(allow && active_phase));
     if (board_fault_mask != 0U) status_inhibits |= AXIS_INHIBIT_FAULT;
     AxisStatus_Publish(board_output_enabled,
-        (uint32_t)(OpenFOC_GetRunPhase() == FOC_PHASE_ALIGNING), status_inhibits);
+        (uint32_t)(AxisMachine_State() == AXIS_STATE_ALIGNING), status_inhibits);
     telemetry_ref_rpm = foc_speed_ref_rpm;
     telemetry_feedback_rpm = foc_speed_feedback_rpm;
     __DMB();
@@ -907,7 +908,7 @@ void AppRuntime_FastISR(void)
     __set_PRIMASK(saved);
     /* Any final expiry/fault already removed hardware permission. Reset PI
      * outside PRIMASK; TIM1 still owns these private control variables. */
-    if (command_permit == 0U) OpenFOC_ApplyCommand(NULL);
+    AxisMachine_EndCycle(command_permit, CurrentMonitor_IsReady(), board_fault_mask);
 #if AXIS_COMMAND_BENCH_ENABLE
     /* Cold diagnostic only, after FinalPermit published the revoke and output
      * handling completed. Its bounded copy cost is included in this ISR time. */

@@ -683,6 +683,11 @@
               <FilePath>../App/Application/axis_status.c</FilePath>
             </File>
             <File>
+              <FileName>axis_state_machine.c</FileName>
+              <FileType>1</FileType>
+              <FilePath>../App/Application/axis_state_machine.c</FilePath>
+            </File>
+            <File>
               <FileName>app_runtime.c</FileName>
               <FileType>1</FileType>
               <FilePath>../App/Application/app_runtime.c</FilePath>
@@ -2279,6 +2284,11 @@
               <FileName>axis_status.c</FileName>
               <FileType>1</FileType>
               <FilePath>../App/Application/axis_status.c</FilePath>
+            </File>
+            <File>
+              <FileName>axis_state_machine.c</FileName>
+              <FileType>1</FileType>
+              <FilePath>../App/Application/axis_state_machine.c</FilePath>
             </File>
             <File>
               <FileName>app_runtime.c</FileName>

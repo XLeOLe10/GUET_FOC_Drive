@@ -2,6 +2,7 @@
 #include <stdlib.h>
 #include "tim.h"
 #include "open_foc.h"
+#include "axis_state_machine.h"
 #include "board_pwm.h"
 
 TIM_HandleTypeDef htim1 = {2499U, {0U, 0U, 0U}};
@@ -48,18 +49,22 @@ static void pwm_output_boundary(void)
     CHECK(htim1.ccr[0] == 768U);
     CHECK(htim1.ccr[1] == 51U);
     CHECK(htim1.ccr[2] == 256U);
-    OpenFOC_Init();
+    AxisMachine_Init();
     CHECK(htim1.ccr[0] == 512U && htim1.ccr[1] == 512U && htim1.ccr[2] == 512U);
+    {
+        AxisCommandFrame f = frame(10.0f, 0.5f);
+        AxisMachine_BeginCycle(&f, 1U, 0U);
+    }
     htim1.arr = 2499U;
-    OpenFOC_Stop();
+    AxisMachine_Disarm(1U, 0U);
     neutral();
 }
 
 static void legacy_writes_without_command(void)
 {
     unsigned int mode;
-    OpenFOC_Init();
-    OpenFOC_ApplyCommand(NULL);
+    AxisMachine_Init();
+    AxisMachine_BeginCycle(NULL, 1U, 0U);
     feedback();
     for (mode = 0U; mode < 3U; mode++) {
         foc_run_request = 1U;
@@ -68,13 +73,12 @@ static void legacy_writes_without_command(void)
         foc_speed_iq_limit_a = 9.0f;
         foc_control_state_request = (FOC_ControlState)mode;
         foc_control_state_active = (FOC_ControlState)mode;
-        OpenFOC_Ramp_1ms();
-        OpenFOC_EnforceCommandLimit();
-        OpenFOC_Run_20kHz();
+        AxisMachine_RunSlow();
+        AxisMachine_RunFast();
         neutral();
         CHECK(foc_iq_ref_a == 0.0f);
         CHECK(foc_speed_step_command == 0);
-        OpenFOC_ApplyCommand(NULL);
+        AxisMachine_BeginCycle(NULL, 1U, 0U);
         CHECK(foc_run_request == 0U);
         CHECK(foc_speed_target_rpm == 0.0f);
         CHECK(foc_speed_iq_limit_a == 0.0f);
@@ -85,10 +89,10 @@ static void legacy_writes_do_not_override_active(void)
 {
     unsigned int n;
     AxisCommandFrame f = frame(10.0f, 0.25f);
-    OpenFOC_Init();
-    OpenFOC_ApplyCommand(&f);
+    AxisMachine_Init();
+    AxisMachine_BeginCycle(&f, 1U, 0U);
     feedback();
-    for (n = 0U; n < 1200U; n++) OpenFOC_Ramp_1ms();
+    for (n = 0U; n < 1200U; n++) AxisMachine_RunSlow();
     CHECK(foc_aligning == 0U);
     foc_run_request = 0U;
     foc_speed_step_command = -1;
@@ -97,8 +101,8 @@ static void legacy_writes_do_not_override_active(void)
     foc_control_state_request = FOC_CONTROL_RESOLVER_OPEN_LOOP_TEST;
     foc_control_state_active = FOC_CONTROL_RESOLVER_OPEN_LOOP_TEST;
     /* Real runtime reapplies the same complete active frame before slow/fast. */
-    OpenFOC_ApplyCommand(&f);
-    OpenFOC_Ramp_1ms();
+    AxisMachine_BeginCycle(&f, 1U, 0U);
+    AxisMachine_RunSlow();
     OpenFOC_EnforceCommandLimit();
     CHECK(foc_run_request == 1U);
     CHECK(foc_speed_target_rpm == 10.0f);
@@ -114,16 +118,16 @@ static void stop_start_without_slow_tick(void)
     unsigned int n;
     AxisCommandFrame a = frame(10.0f, 0.5f);
     AxisCommandFrame b = frame(-20.0f, 0.25f);
-    OpenFOC_Init();
+    AxisMachine_Init();
     feedback();
-    OpenFOC_ApplyCommand(&a);
-    for (n = 0U; n < 1201U; n++) OpenFOC_Ramp_1ms();
+    AxisMachine_BeginCycle(&a, 1U, 0U);
+    for (n = 0U; n < 1201U; n++) AxisMachine_RunSlow();
     CHECK(foc_aligning == 0U);
     foc_control.speed.integral = 0.4f;
     foc_control.speed.output = 0.4f;
     foc_control.d.integral = 0.4f;
     foc_control.q.integral = 0.4f;
-    OpenFOC_ApplyCommand(NULL); /* STOP at a non-slow cycle. */
+    AxisMachine_BeginCycle(NULL, 1U, 0U); /* STOP at a non-slow cycle. */
     CHECK(foc_control.speed.integral == 0.0f);
     CHECK(foc_control.speed.output == 0.0f);
     CHECK(foc_control.d.integral == 0.0f);
@@ -131,13 +135,12 @@ static void stop_start_without_slow_tick(void)
     CHECK(foc_run_request == 0U);
     neutral();
     /* New START at the next fast cycle: no Ramp_1ms call between. */
-    OpenFOC_ApplyCommand(&b);
+    AxisMachine_BeginCycle(&b, 1U, 0U);
     CHECK(foc_aligning == 1U);
     CHECK(foc_run_request == 1U);
     CHECK(foc_control.speed.integral == 0.0f);
     CHECK(foc_speed_ref_rpm == 0.0f);
-    OpenFOC_EnforceCommandLimit();
-    OpenFOC_Run_20kHz();
+    AxisMachine_RunFast();
     CHECK(htim1.ccr[0] != htim1.ccr[1]); /* Alignment computation restarted. */
     CHECK(foc_iq_ref_a == 0.0f);
     CHECK(foc_speed_target_rpm == -20.0f);
@@ -147,57 +150,108 @@ static void limit_drop_without_slow_tick(void)
 {
     AxisCommandFrame a = frame(10.0f, 2.0f);
     AxisCommandFrame b = frame(20.0f, 0.25f);
-    OpenFOC_Init();
-    OpenFOC_ApplyCommand(&a);
+    AxisMachine_Init();
+    AxisMachine_BeginCycle(&a, 1U, 0U);
     foc_iq_ref_a = 1.5f;
     foc_control.speed.output = -1.5f;
     foc_control.speed.integral = 1.5f;
-    OpenFOC_ApplyCommand(&b);
-    OpenFOC_EnforceCommandLimit(); /* No slow PI update has occurred. */
+    AxisMachine_BeginCycle(&b, 1U, 0U);
+    AxisMachine_RunFast(); /* No slow PI update has occurred. */
     CHECK(foc_iq_ref_a == 0.25f);
     CHECK(foc_control.speed.output == -0.25f);
     CHECK(foc_control.speed.integral == 0.25f);
     CHECK(foc_speed_target_rpm == 20.0f);
     b.iq_limit_a = 0.0f;
-    OpenFOC_ApplyCommand(&b);
-    OpenFOC_EnforceCommandLimit();
+    AxisMachine_BeginCycle(&b, 1U, 0U);
+    AxisMachine_RunFast();
     CHECK(foc_iq_ref_a == 0.0f);
     CHECK(foc_control.speed.output == 0.0f);
     CHECK(foc_control.speed.integral == 0.0f);
 }
 
 
-/* 006 phase contract. These checks inspect actual FOC private-state projections,
+/* 006 phase contract. These checks inspect the actual Axis controller,
  * never a replacement state model. 1200 below is a slow-call count, not a
  * simulated wall-clock or physical-alignment guarantee. */
-static void expect_phase(FOC_RunPhase phase)
+static void expect_phase(AxisState phase)
 {
-    CHECK(OpenFOC_GetRunPhase() == phase);
-    CHECK(foc_aligning == (phase == FOC_PHASE_ALIGNING ? 1U : 0U));
+    CHECK(AxisMachine_State() == phase);
+    CHECK(foc_aligning == (phase == AXIS_STATE_ALIGNING ? 1U : 0U));
+}
+
+static void axis_lifecycle(void)
+{
+    AxisCommandFrame f = frame(10.0f, 0.5f);
+    AxisMachine_Init();
+    feedback();
+    expect_phase(AXIS_STATE_BOOT);
+    CHECK(AxisMachine_IsActive() == 0U);
+    AxisMachine_BeginCycle(&f, 0U, 0U);
+    expect_phase(AXIS_STATE_CALIBRATING);
+    AxisMachine_RunSlow();
+    AxisMachine_RunFast();
+    neutral();
+    CHECK(foc_run_request == 0U);
+    AxisMachine_EndCycle(0U, 1U, 0U); /* final offset sample */
+    expect_phase(AXIS_STATE_IDLE);
+    f.opcode = AXIS_CMD_UPDATE;
+    AxisMachine_BeginCycle(&f, 1U, 0U);
+    expect_phase(AXIS_STATE_IDLE);
+    CHECK(foc_speed_target_rpm == 0.0f);
+    f.opcode = AXIS_CMD_START;
+    AxisMachine_BeginCycle(&f, 1U, 0U);
+    CHECK(AxisMachine_IsActive() == 1U);
+    AxisMachine_RunFast();
+    CHECK(htim1.ccr[0] != htim1.ccr[1]);
+    /* Observer reports actual enable, even with an active control phase. */
+    AxisStatus_Publish(0U, 1U, AXIS_INHIBIT_POWER_DISABLED);
+    CHECK(AXIS_STATUS_STATE(axis_status_word) == AXIS_OBS_IDLE);
+    expect_phase(AXIS_STATE_ALIGNING);
+    AxisMachine_EndCycle(0U, 1U, 0U); /* expiry at final check */
+    expect_phase(AXIS_STATE_IDLE);
+    neutral();
+    CHECK(foc_run_request == 0U && AxisMachine_IsActive() == 0U);
+    AxisMachine_BeginCycle(&f, 1U, 0U);
+    AxisMachine_RunSlow();
+    AxisMachine_EndCycle(1U, 1U, 0U);
+    expect_phase(AXIS_STATE_ALIGNING);
+    AxisStatus_Publish(1U, 1U, 0U);
+    CHECK(AXIS_STATUS_STATE(axis_status_word) == AXIS_OBS_ALIGNING);
+    AxisMachine_EndCycle(0U, 1U, 1U);
+    expect_phase(AXIS_STATE_FAULT);
+    neutral();
+    AxisMachine_BeginCycle(&f, 1U, 0U);
+    expect_phase(AXIS_STATE_FAULT);
+    CHECK(AxisMachine_IsActive() == 0U && foc_run_request == 0U);
+    AxisMachine_Init();
+    AxisMachine_BeginCycle(NULL, 0U, 1U);
+    expect_phase(AXIS_STATE_FAULT);
 }
 
 static void run_phase_idle_and_mirror(void)
 {
     unsigned int n;
-    OpenFOC_Init();
-    expect_phase(FOC_PHASE_IDLE);
+    AxisMachine_Init();
+    expect_phase(AXIS_STATE_BOOT);
+    AxisMachine_BeginCycle(NULL, 1U, 0U);
+    expect_phase(AXIS_STATE_IDLE);
     neutral();
     for (n = 0U; n < 1201U; n++) {
-        OpenFOC_ApplyCommand(NULL);
-        OpenFOC_Ramp_1ms();
+        AxisMachine_BeginCycle(NULL, 1U, 0U);
+        AxisMachine_RunSlow();
     }
-    expect_phase(FOC_PHASE_IDLE);
+    expect_phase(AXIS_STATE_IDLE);
     foc_aligning = 1U;
     foc_run_request = 1U;
     foc_control_state_request = FOC_CONTROL_RESOLVER_OPEN_LOOP_TEST;
     foc_control_state_active = FOC_CONTROL_RESOLVER_OPEN_LOOP_TEST;
     /* Getter is read-only and must ignore spoofed public diagnostic mirrors. */
-    CHECK(OpenFOC_GetRunPhase() == FOC_PHASE_IDLE);
+    CHECK(AxisMachine_State() == AXIS_STATE_IDLE);
     CHECK(foc_aligning == 1U);
-    OpenFOC_ApplyCommand(NULL); /* Refresh even though private command was idle. */
-    expect_phase(FOC_PHASE_IDLE);
+    AxisMachine_BeginCycle(NULL, 1U, 0U); /* Refresh even though private command was idle. */
+    expect_phase(AXIS_STATE_IDLE);
     feedback();
-    OpenFOC_Run_20kHz();
+    AxisMachine_RunFast();
     neutral();
 }
 
@@ -207,41 +261,41 @@ static void run_phase_alignment_boundaries(void)
     AxisCommandFrame a = frame(10.0f, 0.5f);
     AxisCommandFrame b = frame(20.0f, 0.25f);
     b.opcode = AXIS_CMD_UPDATE;
-    OpenFOC_Init();
+    AxisMachine_Init();
     feedback();
-    OpenFOC_ApplyCommand(&a);
-    expect_phase(FOC_PHASE_ALIGNING); /* Before any slow call. */
+    AxisMachine_BeginCycle(&a, 1U, 0U);
+    expect_phase(AXIS_STATE_ALIGNING); /* Before any slow call. */
     foc_aligning = 0U;
     foc_run_request = 0U;
-    CHECK(OpenFOC_GetRunPhase() == FOC_PHASE_ALIGNING);
-    OpenFOC_ApplyCommand(&a);
-    expect_phase(FOC_PHASE_ALIGNING);
-    for (n = 0U; n < 600U; n++) OpenFOC_Ramp_1ms();
-    OpenFOC_ApplyCommand(&b);
-    expect_phase(FOC_PHASE_ALIGNING);
+    CHECK(AxisMachine_State() == AXIS_STATE_ALIGNING);
+    AxisMachine_BeginCycle(&a, 1U, 0U);
+    expect_phase(AXIS_STATE_ALIGNING);
+    for (n = 0U; n < 600U; n++) AxisMachine_RunSlow();
+    AxisMachine_BeginCycle(&b, 1U, 0U);
+    expect_phase(AXIS_STATE_ALIGNING);
     CHECK(foc_speed_target_rpm == 20.0f);
     /* Reprojection and UPDATE may change inputs but must not reset the timer. */
-    for (n = 0U; n < 50U; n++) OpenFOC_ApplyCommand(&b);
-    for (n = 0U; n < 599U; n++) OpenFOC_Ramp_1ms();
-    expect_phase(FOC_PHASE_ALIGNING); /* 1199 slow calls in total. */
-    OpenFOC_Ramp_1ms();
-    expect_phase(FOC_PHASE_CLOSED_LOOP); /* Exact existing 1200-call boundary. */
+    for (n = 0U; n < 50U; n++) AxisMachine_BeginCycle(&b, 1U, 0U);
+    for (n = 0U; n < 599U; n++) AxisMachine_RunSlow();
+    expect_phase(AXIS_STATE_ALIGNING); /* 1199 slow calls in total. */
+    AxisMachine_RunSlow();
+    expect_phase(AXIS_STATE_RUNNING); /* Exact existing 1200-call boundary. */
     foc_aligning = 1U;
     foc_control_state_active = FOC_CONTROL_RESOLVER_OPEN_LOOP_TEST;
-    CHECK(OpenFOC_GetRunPhase() == FOC_PHASE_CLOSED_LOOP);
+    CHECK(AxisMachine_State() == AXIS_STATE_RUNNING);
     b.speed_target_rpm = -20.0f;
-    OpenFOC_ApplyCommand(&b);
-    expect_phase(FOC_PHASE_CLOSED_LOOP);
+    AxisMachine_BeginCycle(&b, 1U, 0U);
+    expect_phase(AXIS_STATE_RUNNING);
     CHECK(foc_speed_target_rpm == -20.0f);
-    OpenFOC_Stop();
-    expect_phase(FOC_PHASE_IDLE);
+    AxisMachine_Disarm(1U, 0U);
+    expect_phase(AXIS_STATE_IDLE);
     neutral();
-    OpenFOC_ApplyCommand(&a); /* No slow call between STOP and fresh command. */
-    expect_phase(FOC_PHASE_ALIGNING);
-    OpenFOC_ApplyCommand(NULL);
-    expect_phase(FOC_PHASE_IDLE);
-    for (n = 0U; n < 1201U; n++) OpenFOC_Ramp_1ms();
-    expect_phase(FOC_PHASE_IDLE);
+    AxisMachine_BeginCycle(&a, 1U, 0U); /* No slow call between STOP and fresh command. */
+    expect_phase(AXIS_STATE_ALIGNING);
+    AxisMachine_BeginCycle(NULL, 1U, 0U);
+    expect_phase(AXIS_STATE_IDLE);
+    for (n = 0U; n < 1201U; n++) AxisMachine_RunSlow();
+    expect_phase(AXIS_STATE_IDLE);
     neutral();
 }
 
@@ -249,7 +303,8 @@ static void run_phase_alignment_boundaries(void)
  * project active or NULL. No port, IRQ, physical gate or scheduler is simulated. */
 static void project_core(AxisCommandCore *core)
 {
-    OpenFOC_ApplyCommand(core->active_valid != 0U ? &core->active : NULL);
+    AxisMachine_BeginCycle(core->active_valid != 0U ? &core->active : NULL,
+                           1U, core->fault_latched);
 }
 
 static AxisCommandFrame core_frame(const AxisCommandCore *core, uint32_t now)
@@ -270,9 +325,9 @@ static void publish_core(AxisCommandCore *core, AxisCommandFrame *f, uint32_t no
     CHECK(seq != 0U);
 }
 
-static void cancelled_phase_and_integrators(void)
+static void cancelled_phase_and_integrators(AxisState state)
 {
-    expect_phase(FOC_PHASE_IDLE);
+    expect_phase(state);
     CHECK(foc_run_request == 0U);
     CHECK(foc_speed_ref_rpm == 0.0f);
     CHECK(foc_iq_ref_a == 0.0f);
@@ -304,20 +359,20 @@ static void core_cancellation_projects_idle(void)
             uint32_t fault;
             uint32_t ready;
             AxisCommand_Init(&core, &limits);
-            OpenFOC_Init();
+            AxisMachine_Init();
             feedback();
             f = core_frame(&core, 0U);
             publish_core(&core, &f, 0U);
             AxisCommand_Tick(&core, 0U, 0U, 1U);
             project_core(&core);
-            expect_phase(FOC_PHASE_ALIGNING);
+            expect_phase(AXIS_STATE_ALIGNING);
             if (closed != 0U) {
                 for (n = 1U; n <= 1200U; n++) {
                     AxisCommand_Tick(&core, n, 0U, 1U);
                     project_core(&core);
-                    OpenFOC_Ramp_1ms();
+                    AxisMachine_RunSlow();
                 }
-                expect_phase(FOC_PHASE_CLOSED_LOOP);
+                expect_phase(AXIS_STATE_RUNNING);
             }
             foc_speed_ref_rpm = 3.0f;
             foc_iq_ref_a = 0.4f;
@@ -330,8 +385,8 @@ static void core_cancellation_projects_idle(void)
                 CHECK(AxisCommand_RequestStop(&core, &ticket) == AXIS_CMD_OK);
                 CHECK(ticket != 0U);
                 /* Task-side request alone does not write FOC private state. */
-                CHECK(OpenFOC_GetRunPhase() ==
-                      (closed != 0U ? FOC_PHASE_CLOSED_LOOP : FOC_PHASE_ALIGNING));
+                CHECK(AxisMachine_State() ==
+                      (closed != 0U ? AXIS_STATE_RUNNING : AXIS_STATE_ALIGNING));
             } else if (action == 1U) {
                 now = f.expires_tick_ms;
             }
@@ -342,12 +397,12 @@ static void core_cancellation_projects_idle(void)
             CHECK(core.result == reasons[action]);
             CHECK(core.active_valid == 0U);
             CHECK(core.run_epoch == 2U);
-            cancelled_phase_and_integrators();
+            cancelled_phase_and_integrators(fault ? AXIS_STATE_FAULT : AXIS_STATE_IDLE);
             /* Restoring external conditions never resurrects the old command. */
             AxisCommand_Tick(&core, now + 1U, 0U, 1U);
             project_core(&core);
-            OpenFOC_Ramp_1ms();
-            cancelled_phase_and_integrators();
+            AxisMachine_RunSlow();
+            cancelled_phase_and_integrators(fault ? AXIS_STATE_FAULT : AXIS_STATE_IDLE);
             f = core_frame(&core, now + 2U);
             if (action == 3U) {
                 CHECK(AxisCommand_Validate(&core.limits, &f, now + 2U) == AXIS_CMD_OK);
@@ -355,12 +410,12 @@ static void core_cancellation_projects_idle(void)
                       == AXIS_CMD_FAULT);
                 AxisCommand_Tick(&core, now + 2U, 0U, 1U);
                 project_core(&core);
-                expect_phase(FOC_PHASE_IDLE); /* Latched fault has no clear API. */
+                expect_phase(AXIS_STATE_FAULT); /* Latched fault has no clear API. */
             } else {
                 publish_core(&core, &f, now + 2U);
                 AxisCommand_Tick(&core, now + 2U, 0U, 1U);
                 project_core(&core);
-                expect_phase(FOC_PHASE_ALIGNING); /* A fresh legal START. */
+                expect_phase(AXIS_STATE_ALIGNING); /* A fresh legal START. */
             }
         }
     }
@@ -372,25 +427,24 @@ static void closed_loop_pi_wiring(void)
 {
     AxisCommandFrame f = frame(10.0f, 1.0f);
     unsigned int n;
-    OpenFOC_Init();
+    AxisMachine_Init();
     feedback();
-    OpenFOC_ApplyCommand(&f);
-    for (n = 0U; n < 1200U; n++) OpenFOC_Ramp_1ms();
-    expect_phase(FOC_PHASE_CLOSED_LOOP);
+    AxisMachine_BeginCycle(&f, 1U, 0U);
+    for (n = 0U; n < 1200U; n++) AxisMachine_RunSlow();
+    expect_phase(AXIS_STATE_RUNNING);
     OpenFOC_SetCurrentFeedback(-0.5f, 0.25f, 1U);
-    OpenFOC_EnforceCommandLimit();
-    OpenFOC_Run_20kHz();
+    AxisMachine_RunFast();
     CHECK(foc_control.speed.integral == 0.0f);
     CHECK(foc_control.d.integral > 2.49e-7f && foc_control.d.integral < 2.51e-7f);
     CHECK(foc_control.q.integral < -9.99e-7f && foc_control.q.integral > -1.01e-6f);
     CHECK(foc_control.d.output > 0.15000f && foc_control.d.output < 0.15001f);
     CHECK(foc_control.q.output < -0.08750f && foc_control.q.output > -0.08751f);
-    OpenFOC_Ramp_1ms();
+    AxisMachine_RunSlow();
     OpenFOC_EnforceCommandLimit();
     CHECK(foc_control.speed.integral > 1.59e-5f && foc_control.speed.integral < 1.61e-5f);
     CHECK(foc_iq_ref_a == foc_control.speed.output);
     CHECK(foc_iq_ref_a > 0.030015f && foc_iq_ref_a < 0.030017f);
-    OpenFOC_ApplyCommand(NULL);
+    AxisMachine_BeginCycle(NULL, 1U, 0U);
     CHECK(foc_control.speed.output == 0.0f);
     CHECK(foc_control.d.output == 0.0f && foc_control.q.output == 0.0f);
     neutral();
@@ -404,51 +458,51 @@ static void alignment_to_pwm(void)
     unsigned int n;
     float d_integral;
     float q_integral;
-    OpenFOC_Init();
-    OpenFOC_ApplyCommand(&f);
+    AxisMachine_Init();
+    AxisMachine_BeginCycle(&f, 1U, 0U);
     OpenFOC_SetRotorFeedback(0.75f, -2.0f, 1U);
     OpenFOC_SetCurrentFeedback(-0.25f, 0.125f, 1U);
-    OpenFOC_EnforceCommandLimit();
-    OpenFOC_Run_20kHz(); /* START before the first slow tick. */
+    AxisMachine_RunFast(); /* START before the first slow tick. */
     CHECK(foc_theta == 0.0f);
     CHECK(foc_control.d.integral == 0.0f && foc_control.q.integral == 0.0f);
     CHECK(htim1.ccr[0] == 1343U && htim1.ccr[1] == 1156U && htim1.ccr[2] == 1156U);
-    for (n = 0U; n < 1199U; n++) OpenFOC_Ramp_1ms();
-    expect_phase(FOC_PHASE_ALIGNING);
+    for (n = 0U; n < 1199U; n++) AxisMachine_RunSlow();
+    expect_phase(AXIS_STATE_ALIGNING);
 
     OpenFOC_SetRotorFeedback(1.25f, -3.0f, 1U);
-    OpenFOC_Ramp_1ms();
-    expect_phase(FOC_PHASE_CLOSED_LOOP);
+    AxisMachine_RunSlow();
+    expect_phase(AXIS_STATE_RUNNING);
     CHECK(foc_theta_offset_rad == 1.25f && foc_theta == 0.0f);
     CHECK(foc_speed_ref_rpm == 0.0f && foc_iq_ref_a == 0.0f);
-    OpenFOC_EnforceCommandLimit();
-    OpenFOC_Run_20kHz();
+    CHECK(AxisMachine_IsActive() == 1U);
+    AxisStatus_Publish(1U, AxisMachine_State() == AXIS_STATE_ALIGNING, 0U);
+    CHECK(AXIS_STATUS_STATE(axis_status_word) == AXIS_OBS_RUNNING);
+    AxisMachine_RunFast();
     CHECK(foc_control.d.output > 0.0f && foc_control.q.output < 0.0f);
     CHECK(foc_du > foc_dw && foc_dw > foc_dv);
     CHECK(htim1.ccr[0] > htim1.ccr[2] && htim1.ccr[2] > htim1.ccr[1]);
 
     OpenFOC_SetRotorFeedback(1.0f, -3.0f, 1U);
     CHECK(foc_theta == 0.25f); /* Already available to Park before fast PI. */
-    OpenFOC_Ramp_1ms();
+    AxisMachine_RunSlow();
     CHECK(foc_speed_ref_rpm > 2.799f && foc_speed_ref_rpm < 2.801f);
     CHECK(foc_iq_ref_a < 0.0f && foc_iq_ref_a == foc_control.speed.output);
     d_integral = foc_control.d.integral;
     q_integral = foc_control.q.integral;
     OpenFOC_SetCurrentFeedback(1.0f, 1.0f, 0U);
-    OpenFOC_EnforceCommandLimit();
-    OpenFOC_Run_20kHz();
+    AxisMachine_RunFast();
     neutral();
     CHECK(foc_du == 0.5f && foc_dv == 0.5f && foc_dw == 0.5f);
     CHECK(foc_control.d.integral == d_integral && foc_control.q.integral == q_integral);
-    OpenFOC_Stop();
+    AxisMachine_Disarm(1U, 0U);
 
     /* A fixed offset survives a fresh START when calibration is disabled. */
     foc_auto_calibrate_offset = 0U;
-    OpenFOC_ApplyCommand(&f);
+    AxisMachine_BeginCycle(&f, 1U, 0U);
     OpenFOC_SetRotorFeedback(0.5f, 0.0f, 1U);
-    for (n = 0U; n < 1200U; n++) OpenFOC_Ramp_1ms();
+    for (n = 0U; n < 1200U; n++) AxisMachine_RunSlow();
     CHECK(foc_theta_offset_rad == 1.25f && foc_theta == 0.75f);
-    OpenFOC_Stop();
+    AxisMachine_Disarm(1U, 0U);
     foc_auto_calibrate_offset = 1U;
     foc_theta_offset_rad = 0.0f;
 }
@@ -487,6 +541,7 @@ static void pi_instances_and_limits(void)
 int main(void)
 {
     pwm_output_boundary();
+    axis_lifecycle();
     pi_instances_and_limits();
     alignment_to_pwm();
     closed_loop_pi_wiring();

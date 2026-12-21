@@ -600,7 +600,7 @@ def check_adc_runtime_order(repo, source):
         "if (sample_ok == 0U) reason |= BOARD_FAULT_ADC_FRAME;",
         "uint32_t capture_adc_fault =", "BoardSafety_LatchFault(reason);",
         "AxisCommandPort_RejectActive(AXIS_CMD_FAULT);", "command_permit = 0U;",
-        "OpenFOC_ApplyCommand(NULL);", "if (capture_adc_fault != 0U)")]
+        "AxisMachine_Disarm(CurrentMonitor_IsReady(), board_fault_mask);", "if (capture_adc_fault != 0U)")]
     assert positions == sorted(positions)
     assert re.search(r"capture_adc_fault\s*=.*?board_fault_mask == 0U.*?command_permit != 0U.*?sample_ok == 0U", gate, re.S)
     assert source.index("CurrentMonitor_Run_20kHz(foc_theta);") < fault_start
@@ -1387,15 +1387,26 @@ def check_early_adc_order(source, early_block, process_block):
     order = [fast.index(text) for text in (
         "BoardSafety_PowerOutputsAreDisabled()", "BoardSafety_DisableOutputs();",
         "/* ADC EARLY READ BEGIN", "AD2S1210_GetSnapshot(&snapshot);",
-        "AxisCommandPort_BeginCycle(", "OpenFOC_SetRotorFeedback(", "OpenFOC_Ramp_1ms();",
+        "AxisCommandPort_BeginCycle(", "OpenFOC_SetRotorFeedback(", "AxisMachine_RunSlow();",
         "/* ADC RAW PROCESS BEGIN", "if (sample_ok == 0U) reason |= BOARD_FAULT_ADC_FRAME;")]
+    assert order == sorted(order)
+    # Both targets retain their own command boundary. Bench always feeds
+    # NULL to the state machine, even when its protocol test has a permit.
+    assert "AxisMachine_BeginCycle(NULL, ready_current, board_fault_mask);" in fast
+    assert "AxisMachine_BeginCycle(command_frame, CurrentMonitor_IsReady(), board_fault_mask);" in fast
+    order = [fast.index(text) for text in (
+        "AxisMachine_BeginCycle(", "OpenFOC_SetRotorFeedback(", "AxisMachine_RunSlow();",
+        "/* ADC RAW PROCESS BEGIN", "OpenFOC_SetCurrentFeedback(", "AxisMachine_RunFast();",
+        "active_phase = AxisMachine_IsActive();", "AxisCommandPort_FinalPermit(",
+        "BoardSafety_SetOutputsEnabled((uint8_t)(allow && active_phase));",
+        "AxisStatus_Publish(", "__set_PRIMASK(saved);", "AxisMachine_EndCycle(")]
     assert order == sorted(order)
     assert fast.count("CurrentSense_HasNewSample()") == 1
     assert fast.count("CurrentSense_GetRaw(") == 1
     assert re.search(r"raw_valid = CurrentSense_HasNewSample\(\);\s*if \(raw_valid != 0U\)\s*\{\s*CurrentSense_GetRaw\(", early_block)
     assert re.search(r"if \(raw_valid != 0U\)\s*CurrentMonitor_ProcessRaw_20kHz\(foc_theta, raw_u, raw_v, raw_w, raw_bus\);", process_block)
     assert "sample_ok = (uint8_t)(monitor_sample_sequence != before);" in process_block
-    return "PASS: source-order checks: Bench safety gate precedes one early read before resolver/commands; raw processing remains at the original late angle point. Not a complete FastISR or physical same-frame timing model.\n"
+    return "PASS: source order for Bench early ADC, Axis slow/fast, final permit, output, status and late reset. Not a complete FastISR or physical same-frame timing model.\n"
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
