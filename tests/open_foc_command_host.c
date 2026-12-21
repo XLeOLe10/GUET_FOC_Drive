@@ -99,22 +99,22 @@ static void stop_start_without_slow_tick(void)
     OpenFOC_ApplyCommand(&a);
     for (n = 0U; n < 1201U; n++) OpenFOC_Ramp_1ms();
     CHECK(foc_aligning == 0U);
-    foc_speed_integrator = 0.4f;
-    foc_speed_pi_iq_ref_a = 0.4f;
-    foc_id_integrator = 0.4f;
-    foc_iq_integrator = 0.4f;
+    foc_control.speed.integral = 0.4f;
+    foc_control.speed.output = 0.4f;
+    foc_control.d.integral = 0.4f;
+    foc_control.q.integral = 0.4f;
     OpenFOC_ApplyCommand(NULL); /* STOP at a non-slow cycle. */
-    CHECK(foc_speed_integrator == 0.0f);
-    CHECK(foc_speed_pi_iq_ref_a == 0.0f);
-    CHECK(foc_id_integrator == 0.0f);
-    CHECK(foc_iq_integrator == 0.0f);
+    CHECK(foc_control.speed.integral == 0.0f);
+    CHECK(foc_control.speed.output == 0.0f);
+    CHECK(foc_control.d.integral == 0.0f);
+    CHECK(foc_control.q.integral == 0.0f);
     CHECK(foc_run_request == 0U);
     neutral();
     /* New START at the next fast cycle: no Ramp_1ms call between. */
     OpenFOC_ApplyCommand(&b);
     CHECK(foc_aligning == 1U);
     CHECK(foc_run_request == 1U);
-    CHECK(foc_speed_integrator == 0.0f);
+    CHECK(foc_control.speed.integral == 0.0f);
     CHECK(foc_speed_ref_rpm == 0.0f);
     OpenFOC_EnforceCommandLimit();
     OpenFOC_Run_20kHz();
@@ -130,20 +130,20 @@ static void limit_drop_without_slow_tick(void)
     OpenFOC_Init();
     OpenFOC_ApplyCommand(&a);
     foc_iq_ref_a = 1.5f;
-    foc_speed_pi_iq_ref_a = -1.5f;
-    foc_speed_integrator = 1.5f;
+    foc_control.speed.output = -1.5f;
+    foc_control.speed.integral = 1.5f;
     OpenFOC_ApplyCommand(&b);
     OpenFOC_EnforceCommandLimit(); /* No slow PI update has occurred. */
     CHECK(foc_iq_ref_a == 0.25f);
-    CHECK(foc_speed_pi_iq_ref_a == -0.25f);
-    CHECK(foc_speed_integrator == 0.25f);
+    CHECK(foc_control.speed.output == -0.25f);
+    CHECK(foc_control.speed.integral == 0.25f);
     CHECK(foc_speed_target_rpm == 20.0f);
     b.iq_limit_a = 0.0f;
     OpenFOC_ApplyCommand(&b);
     OpenFOC_EnforceCommandLimit();
     CHECK(foc_iq_ref_a == 0.0f);
-    CHECK(foc_speed_pi_iq_ref_a == 0.0f);
-    CHECK(foc_speed_integrator == 0.0f);
+    CHECK(foc_control.speed.output == 0.0f);
+    CHECK(foc_control.speed.integral == 0.0f);
 }
 
 
@@ -256,10 +256,10 @@ static void cancelled_phase_and_integrators(void)
     CHECK(foc_run_request == 0U);
     CHECK(foc_speed_ref_rpm == 0.0f);
     CHECK(foc_iq_ref_a == 0.0f);
-    CHECK(foc_speed_integrator == 0.0f);
-    CHECK(foc_speed_pi_iq_ref_a == 0.0f);
-    CHECK(foc_id_integrator == 0.0f);
-    CHECK(foc_iq_integrator == 0.0f);
+    CHECK(foc_control.speed.integral == 0.0f);
+    CHECK(foc_control.speed.output == 0.0f);
+    CHECK(foc_control.d.integral == 0.0f);
+    CHECK(foc_control.q.integral == 0.0f);
     neutral();
 }
 
@@ -301,10 +301,10 @@ static void core_cancellation_projects_idle(void)
             }
             foc_speed_ref_rpm = 3.0f;
             foc_iq_ref_a = 0.4f;
-            foc_speed_integrator = 0.4f;
-            foc_speed_pi_iq_ref_a = 0.4f;
-            foc_id_integrator = 0.4f;
-            foc_iq_integrator = 0.4f;
+            foc_control.speed.integral = 0.4f;
+            foc_control.speed.output = 0.4f;
+            foc_control.d.integral = 0.4f;
+            foc_control.q.integral = 0.4f;
             now = closed != 0U ? 1201U : 1U;
             if (action == 0U) {
                 CHECK(AxisCommand_RequestStop(&core, &ticket) == AXIS_CMD_OK);
@@ -346,8 +346,129 @@ static void core_cancellation_projects_idle(void)
     }
 }
 
+/* Real FOC entry points, synthetic feedback. At the alignment boundary
+ * the current loop is already active but speed PI waits for its next tick. */
+static void closed_loop_pi_wiring(void)
+{
+    AxisCommandFrame f = frame(10.0f, 1.0f);
+    unsigned int n;
+    OpenFOC_Init();
+    feedback();
+    OpenFOC_ApplyCommand(&f);
+    for (n = 0U; n < 1200U; n++) OpenFOC_Ramp_1ms();
+    expect_phase(FOC_PHASE_CLOSED_LOOP);
+    OpenFOC_SetCurrentFeedback(-0.5f, 0.25f, 1U);
+    OpenFOC_EnforceCommandLimit();
+    OpenFOC_Run_20kHz();
+    CHECK(foc_control.speed.integral == 0.0f);
+    CHECK(foc_control.d.integral > 2.49e-7f && foc_control.d.integral < 2.51e-7f);
+    CHECK(foc_control.q.integral < -9.99e-7f && foc_control.q.integral > -1.01e-6f);
+    CHECK(foc_control.d.output > 0.15000f && foc_control.d.output < 0.15001f);
+    CHECK(foc_control.q.output < -0.08750f && foc_control.q.output > -0.08751f);
+    OpenFOC_Ramp_1ms();
+    OpenFOC_EnforceCommandLimit();
+    CHECK(foc_control.speed.integral > 1.59e-5f && foc_control.speed.integral < 1.61e-5f);
+    CHECK(foc_iq_ref_a == foc_control.speed.output);
+    CHECK(foc_iq_ref_a > 0.030015f && foc_iq_ref_a < 0.030017f);
+    OpenFOC_ApplyCommand(NULL);
+    CHECK(foc_control.speed.output == 0.0f);
+    CHECK(foc_control.d.output == 0.0f && foc_control.q.output == 0.0f);
+    neutral();
+}
+
+/* Exercise the handoff in TIM1 order with nonzero angle and speed. The
+ * synthetic input uses the current board's negative angle/speed directions. */
+static void alignment_to_pwm(void)
+{
+    AxisCommandFrame f = frame(-10.0f, 0.5f);
+    unsigned int n;
+    float d_integral;
+    float q_integral;
+    OpenFOC_Init();
+    OpenFOC_ApplyCommand(&f);
+    OpenFOC_SetRotorFeedback(0.75f, -2.0f, 1U);
+    OpenFOC_SetCurrentFeedback(-0.25f, 0.125f, 1U);
+    OpenFOC_EnforceCommandLimit();
+    OpenFOC_Run_20kHz(); /* START before the first slow tick. */
+    CHECK(foc_theta == 0.0f);
+    CHECK(foc_control.d.integral == 0.0f && foc_control.q.integral == 0.0f);
+    CHECK(htim1.ccr[0] == 1343U && htim1.ccr[1] == 1156U && htim1.ccr[2] == 1156U);
+    for (n = 0U; n < 1199U; n++) OpenFOC_Ramp_1ms();
+    expect_phase(FOC_PHASE_ALIGNING);
+
+    OpenFOC_SetRotorFeedback(1.25f, -3.0f, 1U);
+    OpenFOC_Ramp_1ms();
+    expect_phase(FOC_PHASE_CLOSED_LOOP);
+    CHECK(foc_theta_offset_rad == 1.25f && foc_theta == 0.0f);
+    CHECK(foc_speed_ref_rpm == 0.0f && foc_iq_ref_a == 0.0f);
+    OpenFOC_EnforceCommandLimit();
+    OpenFOC_Run_20kHz();
+    CHECK(foc_control.d.output > 0.0f && foc_control.q.output < 0.0f);
+    CHECK(foc_du > foc_dw && foc_dw > foc_dv);
+    CHECK(htim1.ccr[0] > htim1.ccr[2] && htim1.ccr[2] > htim1.ccr[1]);
+
+    OpenFOC_SetRotorFeedback(1.0f, -3.0f, 1U);
+    CHECK(foc_theta == 0.25f); /* Already available to Park before fast PI. */
+    OpenFOC_Ramp_1ms();
+    CHECK(foc_speed_ref_rpm > 2.799f && foc_speed_ref_rpm < 2.801f);
+    CHECK(foc_iq_ref_a < 0.0f && foc_iq_ref_a == foc_control.speed.output);
+    d_integral = foc_control.d.integral;
+    q_integral = foc_control.q.integral;
+    OpenFOC_SetCurrentFeedback(1.0f, 1.0f, 0U);
+    OpenFOC_EnforceCommandLimit();
+    OpenFOC_Run_20kHz();
+    neutral();
+    CHECK(foc_du == 0.5f && foc_dv == 0.5f && foc_dw == 0.5f);
+    CHECK(foc_control.d.integral == d_integral && foc_control.q.integral == q_integral);
+    OpenFOC_Stop();
+
+    /* A fixed offset survives a fresh START when calibration is disabled. */
+    foc_auto_calibrate_offset = 0U;
+    OpenFOC_ApplyCommand(&f);
+    OpenFOC_SetRotorFeedback(0.5f, 0.0f, 1U);
+    for (n = 0U; n < 1200U; n++) OpenFOC_Ramp_1ms();
+    CHECK(foc_theta_offset_rad == 1.25f && foc_theta == 0.75f);
+    OpenFOC_Stop();
+    foc_auto_calibrate_offset = 1U;
+    foc_theta_offset_rad = 0.0f;
+}
+
+static void pi_instances_and_limits(void)
+{
+    FOC_PI first = {1.0f, 2.0f, 0.0f, 0.0f};
+    FOC_PI other = {0.5f, 1.0f, 0.0f, 0.0f};
+    /* Compare stored floats even on x87 hosts with extended literals. */
+    static const volatile float gains[] = {0.30f, 0.01f, 0.35f, 0.08f, 0.15f, 0.08f};
+    CHECK(foc_control.d.kp == gains[0] && foc_control.d.ki == gains[1]);
+    CHECK(foc_control.q.kp == gains[2] && foc_control.q.ki == gains[3]);
+    CHECK(foc_control.speed.kp == gains[4] && foc_control.speed.ki == gains[5]);
+
+    /* Exactly at a rail, freeze integration in the outward direction. */
+    FOC_PI_Run(&first, 1.0f, 0.25f, 1.0f, 0.5f);
+    CHECK(first.output == 1.0f && first.integral == 0.0f);
+    FOC_PI_Run(&first, -2.0f, 0.25f, 1.0f, 0.5f);
+    CHECK(first.output == -1.0f && first.integral == 0.0f);
+    FOC_PI_Run(&other, 0.5f, 0.25f, 1.0f, 0.5f);
+    CHECK(other.output == 0.375f && other.integral == 0.125f);
+    FOC_PI_Run(&first, 0.5f, 0.5f, 1.0f, 0.25f);
+    CHECK(first.output == 0.75f && first.integral == 0.25f);
+    /* Tighten output only. The old integral may still exceed that rail. */
+    FOC_PI_Run(&first, -0.125f, 0.25f, 0.125f, 0.25f);
+    CHECK(first.integral == 0.1875f && first.output == 0.0625f);
+    first.integral = -0.25f;
+    FOC_PI_Run(&first, 0.125f, 0.25f, 0.125f, 0.25f);
+    CHECK(first.integral == -0.1875f && first.output == -0.0625f);
+    FOC_PI_Reset(&first);
+    CHECK(first.integral == 0.0f && first.output == 0.0f);
+    CHECK(first.kp == 1.0f && first.ki == 2.0f);
+    CHECK(other.output == 0.375f && other.integral == 0.125f);
+}
+
 int main(void)
 {
+    pi_instances_and_limits();
+    alignment_to_pwm();
+    closed_loop_pi_wiring();
     legacy_writes_without_command();
     legacy_writes_do_not_override_active();
     stop_start_without_slow_tick();

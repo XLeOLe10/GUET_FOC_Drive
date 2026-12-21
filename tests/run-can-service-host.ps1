@@ -9,7 +9,7 @@ try {
     $env:PATH = (Split-Path -Parent $Compiler) + ';' + $env:PATH
     New-Item -ItemType Directory -Path 'build/can-host' -Force | Out-Null
     # GCC 4.5 warns on the valid C99 aggregate {0} idiom used by HAL callers.
-    & $Compiler -std=c99 -Wall -Wextra -Werror -Wno-missing-field-initializers -pedantic -I tests/can_link_stubs -I App/Application -I App/Algorithm -I App/Algorithm/math -I App/Service -I App/Board -I Core/Inc `
+    & $Compiler -std=c99 -Wall -Wextra -Werror -Wno-missing-field-initializers -pedantic -I tests/can_link_stubs -I App/Application -I App/Algorithm -I App/Common -I App/Service -I App/Board -I Core/Inc `
         tests/can_link_service_host.c App/Service/can_link.c App/Service/can_link_protocol.c App/Application/axis_command_core.c `
         -o build/can-host/can_link_service_host.exe
     if ($LASTEXITCODE -ne 0) { throw 'CAN service HOST compile failed' }

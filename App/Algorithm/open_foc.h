@@ -3,6 +3,7 @@
 
 #include <stdint.h>
 #include "axis_command_core.h"
+#include "foc_pi.h"
 
 typedef enum
 {
@@ -38,6 +39,17 @@ void OpenFOC_SetIdFeedback(float id_a, uint8_t valid);
 void OpenFOC_SetCurrentFeedback(float id_a, float iq_a, uint8_t valid);
 void OpenFOC_Stop(void);
 
+/* TIM1 owns controller state. Gains remain visible in Keil Watch.
+ * D/Q outputs are normalized voltages, speed output is Iq in amperes. */
+typedef struct
+{
+    FOC_PI d;
+    FOC_PI q;
+    FOC_PI speed;
+} FOC_Controllers;
+
+extern volatile FOC_Controllers foc_control;
+
 /* Diagnostic command mirrors. Direct Watch edits do not grant a run. */
 extern volatile uint8_t foc_run_request;
 extern volatile FOC_ControlState foc_control_state_request;
@@ -60,16 +72,8 @@ extern volatile float foc_id_ref_a;
 extern volatile float foc_current_loop_iq_ref_a;
 extern volatile float foc_current_loop_uq_ff_norm;
 extern volatile float foc_iq_ref_a;
-extern volatile float foc_kp_d;
-extern volatile float foc_ki_d;
-extern volatile float foc_kp_q;
-extern volatile float foc_ki_q;
-extern volatile float foc_ud_pi;
-extern volatile float foc_uq_pi;
 extern volatile float foc_uq_ff;
 extern volatile float foc_uq_open_loop_norm;
-extern volatile float foc_id_integrator;
-extern volatile float foc_iq_integrator;
 extern volatile float foc_current_pi_u_limit_norm;
 extern volatile float foc_current_pi_i_limit_norm;
 extern volatile float foc_current_test_ref_limit_a;
@@ -77,10 +81,6 @@ extern volatile float foc_current_test_ref_limit_a;
 extern volatile float foc_speed_target_rpm;
 extern volatile float foc_speed_ref_rpm;
 extern volatile float foc_speed_feedback_rpm;
-extern volatile float foc_kp_speed;
-extern volatile float foc_ki_speed;
-extern volatile float foc_speed_integrator;
-extern volatile float foc_speed_pi_iq_ref_a;
 extern volatile float foc_speed_iq_limit_a;
 extern volatile int8_t foc_speed_step_command;
 

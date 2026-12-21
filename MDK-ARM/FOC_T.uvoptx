@@ -203,12 +203,12 @@
         <Ww>
           <count>10</count>
           <WinNumber>1</WinNumber>
-          <ItemText>foc_kp_speed</ItemText>
+          <ItemText>foc_control.speed.kp</ItemText>
         </Ww>
         <Ww>
           <count>11</count>
           <WinNumber>1</WinNumber>
-          <ItemText>foc_ki_speed</ItemText>
+          <ItemText>foc_control.speed.ki</ItemText>
         </Ww>
         <Ww>
           <count>12</count>
@@ -238,7 +238,7 @@
         <Ww>
           <count>17</count>
           <WinNumber>1</WinNumber>
-          <ItemText>foc_speed_pi_iq_ref_a</ItemText>
+          <ItemText>foc_control.speed.output</ItemText>
         </Ww>
         <Ww>
           <count>18</count>
@@ -248,12 +248,12 @@
         <Ww>
           <count>19</count>
           <WinNumber>1</WinNumber>
-          <ItemText>foc_kp_speed</ItemText>
+          <ItemText>foc_control.speed.kp</ItemText>
         </Ww>
         <Ww>
           <count>20</count>
           <WinNumber>1</WinNumber>
-          <ItemText>foc_ki_speed</ItemText>
+          <ItemText>foc_control.speed.ki</ItemText>
         </Ww>
       </WatchWindow1>
       <WatchWindow2>
@@ -1072,8 +1072,8 @@
       <tvExp>0</tvExp>
       <tvExpOptDlg>0</tvExpOptDlg>
       <bDave2>0</bDave2>
-      <PathWithFileName>../App/Algorithm/math/Xmath.c</PathWithFileName>
-      <FilenameWithoutPath>Xmath.c</FilenameWithoutPath>
+      <PathWithFileName>../App/Algorithm/foc_pi.c</PathWithFileName>
+      <FilenameWithoutPath>foc_pi.c</FilenameWithoutPath>
       <RteFlg>0</RteFlg>
       <bShared>0</bShared>
     </File>
@@ -1642,6 +1642,26 @@
       <bDave2>0</bDave2>
       <PathWithFileName>../Middlewares/Third_Party/FreeRTOS/Source/portable/RVDS/ARM_CM4F/port.c</PathWithFileName>
       <FilenameWithoutPath>port.c</FilenameWithoutPath>
+      <RteFlg>0</RteFlg>
+      <bShared>0</bShared>
+    </File>
+  </Group>
+
+  <Group>
+    <GroupName>App/Common</GroupName>
+    <tvExp>0</tvExp>
+    <tvExpOptDlg>0</tvExpOptDlg>
+    <cbSel>0</cbSel>
+    <RteFlg>0</RteFlg>
+    <File>
+      <GroupNumber>10</GroupNumber>
+      <FileNumber>66</FileNumber>
+      <FileType>1</FileType>
+      <tvExp>0</tvExp>
+      <tvExpOptDlg>0</tvExpOptDlg>
+      <bDave2>0</bDave2>
+      <PathWithFileName>../App/Common/Xmath.c</PathWithFileName>
+      <FilenameWithoutPath>Xmath.c</FilenameWithoutPath>
       <RteFlg>0</RteFlg>
       <bShared>0</bShared>
     </File>

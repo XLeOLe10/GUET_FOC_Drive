@@ -10,15 +10,15 @@ try {
     New-Item -ItemType Directory -Path 'build/command-host' -Force | Out-Null
     & $Compiler --version
     if ($LASTEXITCODE -ne 0) { throw 'HOST compiler unavailable' }
-    & $Compiler -std=c99 -Wall -Wextra -Werror -pedantic -I App/Application -I App/Algorithm -I App/Algorithm/math -I App/Service -I App/Board -I Core/Inc `
+    & $Compiler -std=c99 -Wall -Wextra -Werror -pedantic -I App/Application -I App/Algorithm -I App/Common -I App/Service -I App/Board -I Core/Inc `
         tests/axis_command_host_tests.c App/Application/axis_command_core.c `
         -o build/command-host/axis_command_host_tests.exe
     if ($LASTEXITCODE -ne 0) { throw 'Command core HOST compile failed' }
     & './build/command-host/axis_command_host_tests.exe'
     if ($LASTEXITCODE -ne 0) { throw 'Command core HOST test failed' }
-    & $Compiler -std=c99 -Wall -Wextra -Werror -I tests/host_stubs -I App/Application -I App/Algorithm -I App/Algorithm/math -I App/Service -I App/Board -I Core/Inc -I App/Algorithm/math `
-        tests/open_foc_command_host.c App/Algorithm/open_foc.c App/Application/axis_command_core.c `
-        App/Algorithm/math/Xmath.c -o build/command-host/open_foc_command_host.exe
+    & $Compiler -std=c99 -Wall -Wextra -Werror -I tests/host_stubs -I App/Application -I App/Algorithm -I App/Common -I App/Service -I App/Board -I Core/Inc `
+        tests/open_foc_command_host.c App/Algorithm/open_foc.c App/Algorithm/foc_pi.c App/Application/axis_command_core.c `
+        App/Common/Xmath.c -o build/command-host/open_foc_command_host.exe
     if ($LASTEXITCODE -ne 0) { throw 'FOC integration HOST compile failed' }
     & './build/command-host/open_foc_command_host.exe'
     if ($LASTEXITCODE -ne 0) { throw 'FOC integration HOST test failed' }

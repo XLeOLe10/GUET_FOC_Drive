@@ -852,6 +852,7 @@ ADC_EARLY_HARNESS = r"""
 #include "current_monitor.h"
 #include "current_sense.h"
 #include "Xmath.h"
+#include "motor_config.h"
 
 /* Only hardware ready/timing is a stub. Actual GetRaw reads these JDRs;
  * actual monitor processing calls the real math library through observers. */
@@ -1419,7 +1420,7 @@ def main():
     env["PATH"] = str(Path(args.compiler).parent) + os.pathsep + env.get("PATH", "")
     exe = out / "runtime_boot_host.exe"
     command = [args.compiler, "-std=c99", "-O2", "-Wall", "-Wextra", "-Werror", "-pedantic",
-               "-I", str(repo / "App/Application"), "-I", str(repo / "App/Algorithm"), "-I", str(repo / "App/Algorithm/math"), "-I", str(repo / "App/Service"), "-I", str(repo / "App/Board"), "-I", str(repo / "Core/Inc"), "-I", str(out), str(out / "runtime_boot_host.c"),
+               "-I", str(repo / "App/Application"), "-I", str(repo / "App/Algorithm"), "-I", str(repo / "App/Common"), "-I", str(repo / "App/Service"), "-I", str(repo / "App/Board"), "-I", str(repo / "Core/Inc"), "-I", str(out), str(out / "runtime_boot_host.c"),
                "-o", str(exe)]
     log = ["Production block SHA256: " + hashlib.sha256(block.encode()).hexdigest() + "\n"]
     for cmd in (command, [str(exe)]):
@@ -1442,7 +1443,7 @@ def main():
     ready_exe = out / "runtime_ready_loss_host.exe"
     ready_command = [args.compiler, "-std=c99", "-O2", "-Wall", "-Wextra", "-Werror", "-pedantic",
                      "-DAXIS_COMMAND_BENCH_ENABLE=1", "-DBOARD_POWER_STAGE_MODE=0",
-                     "-I", str(repo / "App/Application"), "-I", str(repo / "App/Algorithm"), "-I", str(repo / "App/Algorithm/math"), "-I", str(repo / "App/Service"), "-I", str(repo / "App/Board"), "-I", str(repo / "Core/Inc"), "-I", str(out),
+                     "-I", str(repo / "App/Application"), "-I", str(repo / "App/Algorithm"), "-I", str(repo / "App/Common"), "-I", str(repo / "App/Service"), "-I", str(repo / "App/Board"), "-I", str(repo / "Core/Inc"), "-I", str(out),
                      str(out / "runtime_ready_loss_host.c"), "-o", str(ready_exe)]
     log += ["Ready-loss production block SHA256: " + hashlib.sha256(ready_block.encode()).hexdigest() + "\n"]
     for cmd in (ready_command, [str(ready_exe)]):
@@ -1507,7 +1508,7 @@ def main():
     adc_exe = out / "current_adc_phase_host.exe"
     adc_command = [args.compiler, "-std=c99", "-O2", "-Wall", "-Wextra", "-Werror", "-pedantic",
                    "-DAXIS_COMMAND_BENCH_ENABLE=1", "-DBOARD_POWER_STAGE_MODE=0",
-                   "-I", str(repo / "App/Application"), "-I", str(repo / "App/Algorithm"), "-I", str(repo / "App/Algorithm/math"), "-I", str(repo / "App/Service"), "-I", str(repo / "App/Board"), "-I", str(repo / "Core/Inc"), "-I", str(out),
+                   "-I", str(repo / "App/Application"), "-I", str(repo / "App/Algorithm"), "-I", str(repo / "App/Common"), "-I", str(repo / "App/Service"), "-I", str(repo / "App/Board"), "-I", str(repo / "Core/Inc"), "-I", str(out),
                    str(out / "current_adc_phase_host.c"), "-o", str(adc_exe)]
     log += ["ADC phase production block SHA256: " + hashlib.sha256(adc_block.encode()).hexdigest() + "\n"]
     for cmd in (adc_command, [str(adc_exe)]):
@@ -1539,7 +1540,7 @@ def main():
     task_exe = out / "runtime_task_wait_host.exe"
     task_command = [args.compiler, "-std=c99", "-O2", "-Wall", "-Wextra", "-Werror", "-pedantic",
                     "-DAXIS_COMMAND_BENCH_ENABLE=1", "-DBOARD_POWER_STAGE_MODE=0",
-                    "-I", str(repo / "App/Application"), "-I", str(repo / "App/Algorithm"), "-I", str(repo / "App/Algorithm/math"), "-I", str(repo / "App/Service"), "-I", str(repo / "App/Board"), "-I", str(repo / "Core/Inc"), "-I", str(out),
+                    "-I", str(repo / "App/Application"), "-I", str(repo / "App/Algorithm"), "-I", str(repo / "App/Common"), "-I", str(repo / "App/Service"), "-I", str(repo / "App/Board"), "-I", str(repo / "Core/Inc"), "-I", str(out),
                     "-I", str(repo / "Middlewares/Third_Party/FreeRTOS/Source/CMSIS_RTOS_V2"),
                     str(out / "runtime_task_wait_host.c"), "-o", str(task_exe)]
     log += ["Task-wait production block SHA256: " + hashlib.sha256(task_block.encode()).hexdigest() + "\n"]
@@ -1595,7 +1596,7 @@ def main():
                           ("current_raw_read_under_test.h", raw_block)):
         (out / name).write_text(content, encoding="utf-8", newline="\n")
         log += [name + " production SHA256: " + hashlib.sha256(content.encode()).hexdigest() + "\n"]
-    # Xmath.h includes main.h, but its math implementation uses no HAL symbols.
+    # Hardware-facing headers in the fixture still need a stub main.h.
     # Keep this hardware-header placeholder solely inside the generated build fixture.
     (out / "main.h").write_text("#ifndef HOST_MATH_MAIN_H\n#define HOST_MATH_MAIN_H\n#include <stdint.h>\n#endif\n", encoding="utf-8", newline="\n")
     (out / "runtime_adc_early_host.c").write_text(ADC_EARLY_HARNESS, encoding="utf-8", newline="\n")
@@ -1604,9 +1605,9 @@ def main():
         early_command = [args.compiler, "-std=c99", "-O2", "-Wall", "-Wextra", "-Werror", "-pedantic",
                          "-DAXIS_COMMAND_BENCH_ENABLE=" + str(bench),
                          "-DBOARD_POWER_STAGE_MODE=" + str(0 if bench else 1),
-                         "-I", str(out), "-I", str(repo / "App/Application"), "-I", str(repo / "App/Algorithm"), "-I", str(repo / "App/Algorithm/math"), "-I", str(repo / "App/Service"), "-I", str(repo / "App/Board"), "-I", str(repo / "Core/Inc"),
-                         "-I", str(repo / "App/Algorithm/math"), str(out / "runtime_adc_early_host.c"),
-                         str(repo / "App/Algorithm/math/Xmath.c"), "-o", str(early_exe)]
+                         "-I", str(out), "-I", str(repo / "App/Application"), "-I", str(repo / "App/Algorithm"), "-I", str(repo / "App/Common"), "-I", str(repo / "App/Service"), "-I", str(repo / "App/Board"), "-I", str(repo / "Core/Inc"),
+                         str(out / "runtime_adc_early_host.c"),
+                         str(repo / "App/Common/Xmath.c"), "-o", str(early_exe)]
         for cmd in (early_command, [str(early_exe)]):
             proc = subprocess.run(cmd, cwd=repo, env=env, text=True, errors="replace",
                                   stdout=subprocess.PIPE, stderr=subprocess.STDOUT)

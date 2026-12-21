@@ -1,19 +1,9 @@
 #include "current_monitor.h"
 #include "current_sense.h"
+#include "motor_config.h"
 #include "Xmath.h"
 
 /* CURRENT MONITOR PROCESS BEGIN: tested from this production block on the host. */
-/* Board scaling: CC6905S8-3FB050 output sensitivity is 26.4 mV/A. */
-#define CURRENT_MONITOR_VREF_V              3.300f
-#define CURRENT_MONITOR_ADC_FULL_SCALE       4096.0f
-#define CURRENT_MONITOR_SENSOR_SENS_V_PER_A  0.0264f
-#define CURRENT_MONITOR_BUS_DIVIDER_RATIO    301.0f
-
-/* The observed D current is negative with the board's sensor polarity. */
-#define CURRENT_MONITOR_IU_SIGN               (-1.0f)
-#define CURRENT_MONITOR_IV_SIGN               (-1.0f)
-#define CURRENT_MONITOR_IW_SIGN               (-1.0f)
-
 /* 0.1 s settling plus 0.205 s average, with the gate driver held disabled. */
 #define CURRENT_MONITOR_SETTLE_SAMPLES       2000UL
 #define CURRENT_MONITOR_CAL_SAMPLES          4096UL
