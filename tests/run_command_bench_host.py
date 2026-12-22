@@ -36,17 +36,17 @@ def suite(name, flags, sources, expected):
 try:
     version = run([args.compiler, '--version'])
     if version.returncode != 0: raise RuntimeError(version.stdout)
-    suite('bench_sequence', ['-pedantic', '-I', 'App/Application', '-I', 'App/Algorithm', '-I', 'App/Algorithm/math', '-I', 'App/Service', '-I', 'App/Board', '-I', 'Core/Inc'] + bench,
+    suite('bench_sequence', ['-pedantic', '-I', 'App/Application', '-I', 'App/Algorithm', '-I', 'App/Common', '-I', 'App/Service', '-I', 'App/Board', '-I', 'Core/Inc'] + bench,
           ['tests/axis_command_bench_host.c','App/Application/axis_command_bench.c',
            'App/Application/axis_command_core.c'], '139 assertions')
     for name, flags in [('port_normal', []), ('port_bench', bench)]:
-        suite(name, ['-pedantic', '-I', 'tests/port_stubs', '-I', 'App/Application', '-I', 'App/Algorithm', '-I', 'App/Algorithm/math', '-I', 'App/Service', '-I', 'App/Board', '-I', 'Core/Inc'] + flags,
+        suite(name, ['-pedantic', '-I', 'tests/port_stubs', '-I', 'App/Application', '-I', 'App/Algorithm', '-I', 'App/Common', '-I', 'App/Service', '-I', 'App/Board', '-I', 'Core/Inc'] + flags,
               ['tests/axis_command_port_host.c','App/Application/axis_command.c',
                'App/Application/axis_command_core.c'], 'real command port assertions')
     # GCC 4.5.3 warns about standard {0} GPIO initialization. Suppress only that
     # warning for the actual safety source and its stub, not all warnings.
     safety_flags = ['-Wno-missing-field-initializers', '-I', 'tests/host_safety',
-                    '-I', 'App/Application', '-I', 'App/Algorithm', '-I', 'App/Algorithm/math', '-I', 'App/Service', '-I', 'App/Board', '-I', 'Core/Inc']
+                    '-I', 'App/Application', '-I', 'App/Algorithm', '-I', 'App/Common', '-I', 'App/Service', '-I', 'App/Board', '-I', 'Core/Inc']
     suite('safety_profile', safety_flags + bench,
           ['tests/safety_profile_host.c','App/Board/board_safety.c'],
           '102 safety profile assertions')

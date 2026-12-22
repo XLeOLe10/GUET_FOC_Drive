@@ -10,7 +10,7 @@ try {
     New-Item -ItemType Directory -Path 'build/can-host' -Force | Out-Null
     & $Compiler --version
     if ($LASTEXITCODE -ne 0) { throw 'HOST compiler unavailable' }
-    & $Compiler -std=c99 -Wall -Wextra -Werror -pedantic -I App/Application -I App/Algorithm -I App/Algorithm/math -I App/Service -I App/Board -I Core/Inc `
+    & $Compiler -std=c99 -Wall -Wextra -Werror -pedantic -I App/Application -I App/Algorithm -I App/Common -I App/Service -I App/Board -I Core/Inc `
         tests/can_link_protocol_host.c App/Service/can_link_protocol.c `
         -o build/can-host/can_link_protocol_host.exe
     if ($LASTEXITCODE -ne 0) { throw 'CAN protocol HOST compile failed' }

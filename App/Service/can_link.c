@@ -27,7 +27,7 @@ volatile CanLinkDiagnostics can_link_diag;
 volatile CanLinkTimeDiagnostics can_link_time_diag = {
     CAN_TIME_NOT_READY, 0U, UINT32_MAX
 };
-/* Authoritative appTask-only state. Debugger mirrors are never inputs. */
+/* Authoritative canTask-only state. Debugger mirrors are never inputs. */
 static volatile uint32_t time_state = CAN_TIME_NOT_READY;
 static uint32_t time_reason_flags;
 static uint32_t last_rx_age_us = UINT32_MAX;
@@ -48,12 +48,12 @@ typedef struct {
     uint8_t detail;
     uint8_t commit_seen;
 } CanTransactionSlot;
-/* appTask alone owns one unfinished request and one immutable latest result.
+/* canTask alone owns one unfinished request and one immutable latest result.
  * No next ordinary Submit occurs until the previous core receipt is cached. */
 static CanTransactionSlot transaction;
 static CanTransactionSlot completed_transaction;
 static uint32_t transaction_highwater;
-/* appTask-owned single retained result, no ISR access and no dynamic memory.
+/* canTask-owned single retained result, no ISR access and no dynamic memory.
  * Sole producer + nonzero increasing IDs bounds Stop calls to UINT32_MAX,
  * preventing reuse of a saturated core ticket. Revisit if adding producers. */
 static uint32_t last_stop_request_id;

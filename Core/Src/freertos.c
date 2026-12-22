@@ -47,6 +47,19 @@
 
 /* Private variables ---------------------------------------------------------*/
 /* USER CODE BEGIN Variables */
+#define WORKER_READY 1U
+osThreadId_t axisTaskHandle;
+volatile uint32_t axis_stack_min_free_bytes = UINT32_MAX;
+static const osThreadAttr_t axisTask_attributes = {
+  .name = "axisTask", .stack_size = 3072U, .priority = osPriorityNormal
+};
+#if AXIS_COMMAND_BENCH_ENABLE
+osThreadId_t canTaskHandle;
+volatile uint32_t can_stack_min_free_bytes = UINT32_MAX;
+static const osThreadAttr_t canTask_attributes = {
+  .name = "canTask", .stack_size = 4096U, .priority = osPriorityBelowNormal
+};
+#endif
 
 /* USER CODE END Variables */
 /* Definitions for appTask */
@@ -54,11 +67,16 @@ osThreadId_t appTaskHandle;
 const osThreadAttr_t appTask_attributes = {
   .name = "appTask",
   .stack_size = 1024 * 4,
-  .priority = (osPriority_t) osPriorityNormal,
+  .priority = (osPriority_t) osPriorityAboveNormal,
 };
 
 /* Private function prototypes -----------------------------------------------*/
 /* USER CODE BEGIN FunctionPrototypes */
+static void StartAxisTask(void *argument);
+static void ReleaseWorkers(void);
+#if AXIS_COMMAND_BENCH_ENABLE
+static void StartCanTask(void *argument);
+#endif
 #if AXIS_COMMAND_BENCH_ENABLE
 static void AppTaskWaitNext(uint32_t *deadline, uint32_t *catchup_used);
 #endif
@@ -110,6 +128,20 @@ void vApplicationIdleHook(void)
   {
     app_stack_min_free_bytes = free_bytes;
   }
+  if (axisTaskHandle != NULL)
+  {
+    free_bytes = (uint32_t)uxTaskGetStackHighWaterMark((TaskHandle_t)axisTaskHandle)
+               * (uint32_t)sizeof(StackType_t);
+    if (free_bytes < axis_stack_min_free_bytes) axis_stack_min_free_bytes = free_bytes;
+  }
+#if AXIS_COMMAND_BENCH_ENABLE
+  if (canTaskHandle != NULL)
+  {
+    free_bytes = (uint32_t)uxTaskGetStackHighWaterMark((TaskHandle_t)canTaskHandle)
+               * (uint32_t)sizeof(StackType_t);
+    if (free_bytes < can_stack_min_free_bytes) can_stack_min_free_bytes = free_bytes;
+  }
+#endif
   /* Rate-limit from completion: never catch up with back-to-back scans if
    * higher-priority work starved idle. A stale timestamp remains observable. */
   last_probe_tick = HAL_GetTick();
@@ -173,6 +205,12 @@ void MX_FREERTOS_Init(void) {
   {
     BoardSafety_Fatal(BOARD_FAULT_TASK_CREATE);
   }
+  axisTaskHandle = osThreadNew(StartAxisTask, NULL, &axisTask_attributes);
+  if (axisTaskHandle == NULL) BoardSafety_Fatal(BOARD_FAULT_TASK_CREATE);
+#if AXIS_COMMAND_BENCH_ENABLE
+  canTaskHandle = osThreadNew(StartCanTask, NULL, &canTask_attributes);
+  if (canTaskHandle == NULL) BoardSafety_Fatal(BOARD_FAULT_TASK_CREATE);
+#endif
   /* USER CODE END RTOS_THREADS */
 
   /* USER CODE BEGIN RTOS_EVENTS */
@@ -203,11 +241,12 @@ void StartAppTask(void *argument)
 #endif
   (void)argument;
   AppRuntime_TaskStart();
+  ReleaseWorkers();
   deadline = osKernelGetTickCount() + APP_PERIOD_TICKS;
   for (;;)
   {
     started = DWT->CYCCNT;
-    AppRuntime_BackgroundStep();
+    AppRuntime_ResolverStep();
     app_task_last_cycles = (uint32_t)(DWT->CYCCNT - started);
     if (app_task_last_cycles > app_task_max_cycles)
     {
@@ -245,6 +284,48 @@ void StartAppTask(void *argument)
 
 /* Private application code --------------------------------------------------*/
 /* USER CODE BEGIN Application */
+/* A worker may already be waiting if startup blocked. Thread flags also
+ * retain a signal sent before its first wait. No kernel calls from TIM1. */
+static void ReleaseWorkers(void)
+{
+  if ((osThreadFlagsSet(axisTaskHandle, WORKER_READY) & osFlagsError) != 0U)
+    BoardSafety_Fatal(BOARD_FAULT_SCHEDULER);
+#if AXIS_COMMAND_BENCH_ENABLE
+  if ((osThreadFlagsSet(canTaskHandle, WORKER_READY) & osFlagsError) != 0U)
+    BoardSafety_Fatal(BOARD_FAULT_SCHEDULER);
+#endif
+}
+
+static void WaitForStartup(void)
+{
+  if (osThreadFlagsWait(WORKER_READY, osFlagsWaitAny, osWaitForever) != WORKER_READY)
+    BoardSafety_Fatal(BOARD_FAULT_SCHEDULER);
+}
+
+static void StartAxisTask(void *argument)
+{
+  (void)argument;
+  WaitForStartup();
+  for (;;)
+  {
+    AppRuntime_AxisStep();
+    if (osDelay(APP_PERIOD_TICKS) != osOK) BoardSafety_Fatal(BOARD_FAULT_SCHEDULER);
+  }
+}
+
+#if AXIS_COMMAND_BENCH_ENABLE
+static void StartCanTask(void *argument)
+{
+  (void)argument;
+  WaitForStartup();
+  for (;;)
+  {
+    AppRuntime_CanStep();
+    if (osDelay(APP_PERIOD_TICKS) != osOK) BoardSafety_Fatal(BOARD_FAULT_SCHEDULER);
+  }
+}
+#endif
+
 #if AXIS_COMMAND_BENCH_ENABLE
 /* APP TASK WAIT BEGIN: tested from this production block on the host. */
 static void AppTaskWaitNext(uint32_t *deadline, uint32_t *catchup_used)
@@ -273,7 +354,7 @@ static void AppTaskWaitNext(uint32_t *deadline, uint32_t *catchup_used)
   }
   if (late != 0U)
   {
-    /* Run one fresh background iteration, not a replay of missed samples.
+    /* Run one fresh resolver iteration, not a replay of missed samples.
      * The next wait must block even if that iteration finishes early. */
     *deadline = now + APP_PERIOD_TICKS;
     *catchup_used = 1U;

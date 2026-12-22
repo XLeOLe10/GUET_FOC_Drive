@@ -18,7 +18,12 @@ HostDwt host_dwt;
 volatile uint32_t board_fault_mask;
 volatile uint8_t board_output_enabled;
 static int app_token, wrong_token;
-osThreadId_t appTaskHandle = &app_token;
+#if AXIS_COMMAND_BENCH_ENABLE
+#define publisherTaskHandle canTaskHandle
+#else
+#define publisherTaskHandle axisTaskHandle
+#endif
+osThreadId_t publisherTaskHandle = &app_token;
 static osThreadId_t current_thread;
 static osKernelState_t kernel_state;
 static uint32_t host_mask, host_ipsr, host_now;
@@ -117,7 +122,7 @@ static void Reset(void)
     board_output_enabled = 0U;
     host_dwt.CYCCNT = 0U;
     kernel_state = osKernelRunning;
-    current_thread = appTaskHandle;
+    current_thread = publisherTaskHandle;
 #if AXIS_COMMAND_BENCH_ENABLE
     clock_tick = 0U; clock_trusted = 1U; lease_calls = fail_lease_call = 0U;
 #endif
@@ -173,7 +178,7 @@ static void TestContextsAndMask(void)
     CHECK(AxisCommandPort_Submit(&frame, &seq) == AXIS_CMD_INVALID);
     CHECK(AxisCommandPort_Stop(&ticket) == AXIS_CMD_INVALID);
     CHECK(AxisCommandPort_GetSnapshot(&out) == AXIS_CMD_INVALID);
-    current_thread = appTaskHandle;
+    current_thread = publisherTaskHandle;
     before = disables;
     CHECK(AxisCommandPort_GetEpoch() == 1U);
     CHECK(host_mask == 0U);
@@ -333,7 +338,7 @@ static void TestTargetPrecheck(void)
     CHECK(AxisCommandPort_CheckTargets(100.0f,0.5f)==AXIS_CMD_INVALID_CONTEXT);
     kernel_state=osKernelRunning;current_thread=&wrong_token;
     CHECK(AxisCommandPort_CheckTargets(100.0f,0.5f)==AXIS_CMD_INVALID_CONTEXT);
-    current_thread=appTaskHandle;
+    current_thread=publisherTaskHandle;
     before=Snapshot();locked=disables;barrier_before=barriers;safety_before=safety_calls;
     for(i=0U;i<sizeof(speeds)/sizeof(speeds[0]);++i) {
 #if AXIS_COMMAND_BENCH_ENABLE
@@ -420,7 +425,7 @@ static void TestReceiptContextsAndMask(void)
     CHECK(AxisCommandPort_GetReceipt(&out) == AXIS_CMD_INVALID);
     CHECK(memcmp(&before, &out, sizeof(out)) == 0);
     CHECK(disables == 0U && barriers == 0U && restores == 0U && host_mask == 0U);
-    current_thread = appTaskHandle;
+    current_thread = publisherTaskHandle;
     empty = Receipt();
     CHECK(empty.command_seq == 0U && empty.result == 0U && empty.control_seq == 0U);
     CHECK(host_mask == 0U && disables == 1U && barriers == 1U && restores == 1U);
@@ -648,7 +653,7 @@ static void TestTimedContextAndProfile(void)
     CHECK(AxisCommandPort_SubmitTimed(&f, 0U, 1U, &seq) == AXIS_CMD_INVALID);
     host_ipsr = 0U; current_thread = &wrong_token;
     CHECK(AxisCommandPort_SubmitTimed(&f, 0U, 1U, &seq) == AXIS_CMD_INVALID);
-    current_thread = appTaskHandle; kernel_state = osKernelInactive;
+    current_thread = publisherTaskHandle; kernel_state = osKernelInactive;
     CHECK(AxisCommandPort_SubmitTimed(&f, 0U, 1U, &seq) == AXIS_CMD_INVALID);
     kernel_state = osKernelRunning;
 #if AXIS_COMMAND_BENCH_ENABLE
@@ -811,7 +816,7 @@ static void TestTimedObserverPreventsWrapRevival(void)
         AxisCommandPort_ObserveTime(); CHECK(lease_calls == calls);
         host_ipsr = 0U; current_thread = &wrong_token;
         AxisCommandPort_ObserveTime(); CHECK(lease_calls == calls);
-        current_thread = appTaskHandle;
+        current_thread = publisherTaskHandle;
         AxisCommandPort_ObserveTime(); CHECK(lease_calls > calls);
         CHECK(safety_calls == safety_before); /* Task must not touch outputs/core. */
         clock_tick = 100U; /* A complete raw16 revolution makes modulo age zero. */

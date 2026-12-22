@@ -1,0 +1,610 @@
+009 / 2026-12-20 / Drive_V1 / refactor/foc-layers
+Base 99bf9adbae293a7586553e86daadf1eba677a55d + working tree. No flash or hardware run.
+ARMCC 5.06u7 build 960, UV4 -r FOC_T.uvprojx -t <target> -j0 (isolated build/009-mdk).
+Verified matching .c/.h inputs, project, source paths and independent Xmath/PI compilation.
+GCC 4.5.3 HOST. Nonfatal Cygwin FAST_CWD warnings. No physical timing or memory high-water measurement.
+
+FOC_T
+Program Size: Code=60012 RO-data=904 RW-data=736 ZI-data=25040  
+FromELF: creating hex file...
+"FOC_T\FOC_T.axf" - 0 Error(s), 0 Warning(s).
+Build Time Elapsed:  00:02:53
+Removing startup_stm32h750xx.o(HEAP), (512 bytes).
+ucHeap                                   0x240014b0   Data       16384  heap_4.o(.bss)
+STACK                                    0x240054b0   Section     4096  startup_stm32h750xx.o(STACK)
+foc_control                              0x240000fc   Data          48  open_foc.o(.data)
+__initial_sp                             0x240064b0   Data           0  startup_stm32h750xx.o(STACK)
+Load Region LR_IROM1 (Base: 0x08000000, Size: 0x0000f0d4, Max: 0x00020000, ABSOLUTE, COMPRESSED[0x0000ee58])
+Execution Region ER_IROM1 (Exec base: 0x08000000, Load base: 0x08000000, Size: 0x0000edf4, Max: 0x00020000, ABSOLUTE)
+Execution Region RW_IRAM1 (Exec base: 0x20000000, Load base: 0x0800edf4, Size: 0x00000000, Max: 0x00020000, ABSOLUTE)
+Execution Region RW_IRAM2 (Exec base: 0x24000000, Load base: 0x0800edf4, Size: 0x000064b0, Max: 0x00080000, ABSOLUTE, COMPRESSED[0x00000064])
+Total RW  Size (RW Data + ZI Data)             25776 (  25.17kB)
+Total ROM Size (Code + RO Data + RW Data)      61016 (  59.59kB)
+Maximum Stack Usage =        424 bytes + Unknown(Cycles, Untraceable Function Pointers)
+[Stack]  Max Depth = 216 Call Chain = AppRuntime_FastISR -> OpenFOC_Run_20kHz -> FOC_DqToDuty -> fast_sin_cos
+cfdc92ecc6c4236b471edf55b2b7f33c84accc30eb012b697417badfaee20d06  FOC_T.hex
+d403fcbc10d0917b6e7e8871398ef64da1fb36ce7bbd3231516a8c710f47b9e6  FOC_T.axf
+0335cd7eda096f91ced93e9ee126b297d284403cfb0be6a1584eea969fe03bd5  FOC_T.map
+
+FOC_T_CommandBench
+Program Size: Code=68920 RO-data=928 RW-data=960 ZI-data=25400  
+FromELF: creating hex file...
+"FOC_T_CommandBench\FOC_T_CommandBench.axf" - 0 Error(s), 0 Warning(s).
+Build Time Elapsed:  00:02:47
+Removing startup_stm32h750xx.o(HEAP), (512 bytes).
+ucHeap                                   0x240016f4   Data       16384  heap_4.o(.bss)
+STACK                                    0x240056f8   Section     4096  startup_stm32h750xx.o(STACK)
+foc_control                              0x24000178   Data          48  open_foc.o(.data)
+__initial_sp                             0x240066f8   Data           0  startup_stm32h750xx.o(STACK)
+Load Region LR_IROM1 (Base: 0x08000000, Size: 0x00011498, Max: 0x00020000, ABSOLUTE, COMPRESSED[0x00011154])
+Execution Region ER_IROM1 (Exec base: 0x08000000, Load base: 0x08000000, Size: 0x000110d8, Max: 0x00020000, ABSOLUTE)
+Execution Region RW_IRAM1 (Exec base: 0x20000000, Load base: 0x080110d8, Size: 0x00000000, Max: 0x00020000, ABSOLUTE)
+Execution Region RW_IRAM2 (Exec base: 0x24000000, Load base: 0x080110d8, Size: 0x000066f8, Max: 0x00080000, ABSOLUTE, COMPRESSED[0x0000007c])
+Total RW  Size (RW Data + ZI Data)             26360 (  25.74kB)
+Total ROM Size (Code + RO Data + RW Data)      69972 (  68.33kB)
+Maximum Stack Usage =        444 bytes + Unknown(Cycles, Untraceable Function Pointers)
+[Stack]  Max Depth = 264 Call Chain = AppRuntime_FastISR -> OpenFOC_Run_20kHz -> FOC_DqToDuty -> fast_sin_cos
+da7a69eae075fb7b468369e3f7244e4586f57801c8ee01ed6fef345dc94333d0  FOC_T_CommandBench.hex
+a87e28df7e68e36f87d03170f4aef39da95f713902d4193d5e4578d413a2661b  FOC_T_CommandBench.axf
+1710a7273c7276372dbb7769a1594cba6331334b1a4beaf1b55b53f8450f9189  FOC_T_CommandBench.map
+
+GCC -std=c99 -Wall -Wextra -Werror -pedantic -IApp/Common -IApp/Algorithm -fsyntax-only App/Common/Xmath.c App/Algorithm/foc_pi.c PASS
+run-can-host
+CAN protocol HOST PASS: 135945 assertions
+HOST CAN protocol suite PASS
+run-can-service-host
+CAN service HOST: 216 scenarios PASS
+run-command-host
+PASS: 13 scenarios, 612 assertions; synthetic HOST limits only.
+PASS: 434 FOC command integration assertions; CPU register stubs only
+run_command_bench_host
+PASS: 8 bench sequencer groups / 139 assertions; real command core, simulated port.
+PASS: 84 real command port assertions (BENCH=0); deterministic CPU stubs only
+PASS: 636 real command port assertions (BENCH=1); deterministic CPU stubs only
+PASS: 102 safety profile assertions; actual board_safety.c with CPU register stubs only
+PROFILE PASS: default_normal
+PROFILE PASS: explicit_normal
+PROFILE PASS: normal_disabled
+PROFILE PASS: bench_disabled
+PROFILE PASS: bench_missing_power
+PROFILE PASS: bench_gpio
+PROFILE PASS: bench_always_on
+PROFILE PASS: invalid_bench_value
+PROFILE PASS: normal_always_on
+PASS: bench/port/safety suites + 9 profile cases; no hardware operation
+run_idle_hook_host
+PASS: production cadence / telemetry / stack probes and idle configuration
+PASS: normal idle hook, 134 checks, 11 actual hook scans
+PASS: normal direct scheduled telemetry, 34 checks, 2 UART calls, 1 successful, 3 dropped
+PASS: bench idle hook, 139 checks, 11 actual hook scans
+PASS: bench deferred scheduled telemetry, 84 checks, 4 UART calls, 3 successful, 12 dropped
+run_runtime_boot_host
+PASS: 3576 startup identity assertions (actual runtime block)
+PASS: startup call ordering; no board/entropy-quality/physical timing proof.
+PASS: 175 ready-loss diagnostic assertions (actual runtime block)
+PASS: 27 ready-loss pairing handoff assertions
+PASS: extracted ready-loss diagnostics; full FastISR/sensor/IRQ timing is not modeled.
+PASS: 229 feedback age pairing assertions (production arm/completion and PublishSnapshot)
+PASS: 771 task interval assertions (actual background gate, capture, publish and snapshot copy)
+PASS: 232 ADC phase diagnostic assertions (actual current_sense block)
+PASS: source-order checks: ADC miss returns before JDR; capture follows original fault/disarm. Full IRQ execution and physical disable timing are NOT modeled.
+PASS: 639 bounded appTask waiting assertions (actual helper and StartAppTask)
+PASS: 9 normal appTask waiting assertions (actual unchanged StartAppTask branch)
+PASS: extracted Bench scheduling helper; external clock/OS blocking are modeled, not real RTOS timing or proof that every Until-OK physically blocks.
+PASS: 71243 Bench early-ADC processing assertions (actual runtime/monitor/GetRaw and math)
+PASS: 71243 normal late-ADC processing assertions (actual runtime/monitor/GetRaw and math)
+PASS: source-order checks: Bench safety gate precedes one early read before resolver/commands; raw processing remains at the original late angle point. Not a complete FastISR or physical same-frame timing model.
+run_telemetry_format_host.py --source App/Service/telemetry_format.c --include App/Service
+PASS: 9886809 assertions; 200005 independent snprintf comparisons; all capacity guards and failure buffers intact.
+
+CPU register stub trace, baseline vs working tree, 85000 frames x 16 fields (float32).
+Fields: du,dv,dw,theta,speedRef,iqRef,integral D/Q/speed,output D/Q/speed,phase,CCR1/2/3.
+GCC -msse2 -mfpmath=sse at -O0 and -O2, all four traces identical SHA256 3344b6443e7404c699889ee673b3df31a7b5d5aeed000f6dfc3bcb91ed44bfb7
+GCC default x87 -O0: phase/CCRs identical. Max float delta 1.1920928955078125e-7 (du).
+
+SHA256 source files (working tree)
+00cfde4fcf5c4f9a0cc07b7ec6c9edc6d1722f6c4fb2bfa0ba244a1070beadfc  App/Algorithm/current_monitor.c
+31c23754099ddbe630bf3ec7291ffd0b50a8f7ba07b57db84acd0c2b874290dc  App/Algorithm/current_monitor.h
+5c84edc89e512db49998cfa35b12d24e88b8db9884c58bfa423c1d0515585f7d  App/Algorithm/foc_pi.c
+132183ae00f6fac5f22aeb1ad1b5553558c00ec1936035fefc33dcb0e4da7e5c  App/Algorithm/foc_pi.h
+f5c1682512be16e47c7e0dfb51cb4dd0c061c91faa4f5256c098ee29727cb095  App/Algorithm/open_foc.c
+7a5d3ddda81e242ff8e4a0794b86069d18174020b462810027455156559841a5  App/Algorithm/open_foc.h
+d3be7141aa698c1e1cb85b5871671c5a2a1b9fde77f2bd535407fb6cf1ccfed8  App/Application/app_policy.h
+eac63c0a5246d13497c51a2bad932acca4bd3dc13b9bce8f4c4805e5334d1b14  App/Application/app_runtime.c
+c087722fae8052990f823bd8d341620f946f1d22ba38bf5c8afd62b895ae3de1  App/Application/app_runtime.h
+cdcb22a3b375aa281daa811f20ee373596fa1e02ac1ebe28fce148d9cede04a9  App/Application/axis_command.c
+8edd03dacb1e9ddad45e978be34a9ef282d9bd2b4772d6ee64870f8c495f34f0  App/Application/axis_command.h
+4309354ffb956e0105ad4d1f889e79d30d73ad9f3ea436aeebc1a7845982daa0  App/Application/axis_command_bench.c
+0ef8c408d9167580553b2873ef72fee05eaa8bb617f65cf7cafcf99344b35ab2  App/Application/axis_command_bench.h
+4fe3613376f6ba53e6b0893c8a54f0cbf965d003c46dbe84a28b7c4bdaa39f0b  App/Application/axis_command_core.c
+70d8731063665389dfae7d2ea746cd3420f8364d6d00d20b9c6ebd36ac5fd11e  App/Application/axis_command_core.h
+097424ef92a573dc910baee11b4dd95cae4c043408a18aecd9e63a050e332cdb  App/Application/axis_status.c
+7672d284d376a1f636fa85e7c092fb4b7613493382e584023bf5ead5a6e1d2ab  App/Application/axis_status.h
+2fc3a7b031e9c36ffcc99b5d229c478c20f376684e1230c22b99700dd61cdf16  App/Board/ad2s1210.c
+fd5e89a0daf0da097626335d830007668cda1a269a915e2e20d44319368678aa  App/Board/ad2s1210.h
+9100c8d19c328b70a433476d810aabd8247c45df4152e667733f0bf0e861f30a  App/Board/board_config.h
+1fa33a84c0c29cb73838940c2dfab96b0f6b5bf6f602760f53921ab69a723926  App/Board/board_safety.c
+7c4b7d0091677adb66583a0bc92e6de98b5cb035cf6421234acbdd6dd21ef1bb  App/Board/board_safety.h
+3aa6070cadc7f6001f2a497547d75abfc22f631e15c13996f04f3b0ff6de6411  App/Board/current_sense.c
+916b86f9c14dad3ef1722e7dd020871ac453acef58ab092b65f748d62cd61f6b  App/Board/current_sense.h
+db0e2e0ba571702df527b6bf2099678e97303cd11e684ff29ddb05dde0d27eb3  App/Board/motor_config.h
+e78964121de15301dd0ac1930d28731a098ed76e2071a4f7ded8dd35102f5e38  App/Common/Xmath.c
+e9ffec1b09e684ef95b71c89a370ce54823589f82c5f2674e82d0e9ec5775f71  App/Common/Xmath.h
+02c7b8afc6fc142494cfd568f9ad05f2a2e816c26a50d0a5622a53efebb3e262  App/Service/can_link.c
+d4d16c91311425507697d3ad33b65b108e112bc13ffe4b1afd03ef006b10c380  App/Service/can_link.h
+09ca003655bc128e819a0563c6568d104bc7eab0e464bc459f94233cdfce3a8b  App/Service/can_link_protocol.c
+1ffa76fab7a45365752e38888eaec1982b6865315f50c281fa2812e46af35ce8  App/Service/can_link_protocol.h
+aa2e8d7773dca6d83086e74048057c117e5b91368002150a0a1c289a84e97a2d  App/Service/telemetry_format.c
+c42a3f9267a7b8525d9d5e068d9759c7ed2e1d4ff3cf5792147a662c16fa5819  App/Service/telemetry_format.h
+85a00339e26b8d47718a88822d2b9220d1c510d0aa9ebb1925739cc77aaa31df  MDK-ARM/FOC_T.uvprojx
+8aa7753b0613b1e400425cb3b4fb5a0d3a4c57f487831ac4f54fd39a91b11bf9  MDK-ARM/startup_stm32h750xx.s
+4403d0445a83d333aa6fc801561bacebe0ca5068dd97248b7081c565bda6b577  tests/open_foc_command_host.c
+b8d89a941e79420a22778b3b1da367b3d31b2fa1464bff58e8f84686dcec8280  tests/run-command-host.ps1
+
+009.02 / 2026-12-21 / Drive_V1 / refactor/foc-layers
+HEAD 99bf9adbae293a7586553e86daadf1eba677a55d + previous 009 working tree + functional separation.
+Firmware and test delta vs previous source manifest (SHA256 before -> after)
+App/Algorithm/open_foc.c f5c1682512be16e47c7e0dfb51cb4dd0c061c91faa4f5256c098ee29727cb095 -> 62c8ac835996ee7fd919435e30545e3d2d4697be1da45a2233830c5a6fa8caf6
+tests/open_foc_command_host.c 4403d0445a83d333aa6fc801561bacebe0ca5068dd97248b7081c565bda6b577 -> e2027735408f3da08ae8eb42ce694c12145bde479a415ad3b4ce2fd272dc86fa
+Other entries in the previous source manifest match. Same 13 OpenFOC public functions.
+ARMCC 5.06u7 build 960, UV4 -r FOC_T.uvprojx -t <target> -j0 in build/009-02-mdk.
+Static linker depth only. MSP/IRQ nesting, exception frames and timing not measured. No download or board run.
+Verified 195 source/header, project, startup and IOC files against the build copy.
+
+FOC_T
+Program Size: Code=59624 RO-data=904 RW-data=736 ZI-data=25040
+FromELF: creating hex file...
+"FOC_T\FOC_T.axf" - 0 Error(s), 0 Warning(s).
+Build Time Elapsed:  00:03:04
+Removing startup_stm32h750xx.o(HEAP), (512 bytes).
+ucHeap                                   0x240014b0   Data       16384  heap_4.o(.bss)
+STACK                                    0x240054b0   Section     4096  startup_stm32h750xx.o(STACK)
+foc_control                              0x240000fc   Data          48  open_foc.o(.data)
+__initial_sp                             0x240064b0   Data           0  startup_stm32h750xx.o(STACK)
+Load Region LR_IROM1 (Base: 0x08000000, Size: 0x0000ef50, Max: 0x00020000, ABSOLUTE, COMPRESSED[0x0000ecd4])
+Execution Region ER_IROM1 (Exec base: 0x08000000, Load base: 0x08000000, Size: 0x0000ec70, Max: 0x00020000, ABSOLUTE)
+Execution Region RW_IRAM1 (Exec base: 0x20000000, Load base: 0x0800ec70, Size: 0x00000000, Max: 0x00020000, ABSOLUTE)
+Execution Region RW_IRAM2 (Exec base: 0x24000000, Load base: 0x0800ec70, Size: 0x000064b0, Max: 0x00080000, ABSOLUTE, COMPRESSED[0x00000064])
+Total RW  Size (RW Data + ZI Data)             25776 (  25.17kB)
+Total ROM Size (Code + RO Data + RW Data)      60628 (  59.21kB)
+Maximum Stack Usage =        424 bytes + Unknown(Cycles, Untraceable Function Pointers)
+[Stack]  Max Depth = 216 Call Chain = AppRuntime_FastISR -> OpenFOC_Run_20kHz -> FOC_DqToDuty -> fast_sin_cos
+[Stack]  Max Depth = 64 Call Chain = OpenFOC_Ramp_1ms -> FOC_StepAlignment -> FOC_FinishAlignment -> FOC_UpdateElectricalAngle -> Value_normalize
+[Stack]  Max Depth = 120 Call Chain = OpenFOC_Run_20kHz -> FOC_DqToDuty -> fast_sin_cos
+3da2158a292b26468d26de7888c0fae8f8551317da5314be09696ab26aa96646  FOC_T.hex
+a9b1fa43988b56f450bbcd4f3f6c395eca678f798f91423a54012fb88b366a71  FOC_T.axf
+c67baf5869bbc741443c54cbafbd25613ff9557c1fc14c3cf0987bd3eb008e87  FOC_T.map
+Free: LR_IROM1 conservatively 69808 B, RW_IRAM2 498512 B.
+
+FOC_T_CommandBench
+Program Size: Code=68532 RO-data=928 RW-data=960 ZI-data=25400
+FromELF: creating hex file...
+"FOC_T_CommandBench\FOC_T_CommandBench.axf" - 0 Error(s), 0 Warning(s).
+Build Time Elapsed:  00:03:11
+Removing startup_stm32h750xx.o(HEAP), (512 bytes).
+ucHeap                                   0x240016f4   Data       16384  heap_4.o(.bss)
+STACK                                    0x240056f8   Section     4096  startup_stm32h750xx.o(STACK)
+foc_control                              0x24000178   Data          48  open_foc.o(.data)
+__initial_sp                             0x240066f8   Data           0  startup_stm32h750xx.o(STACK)
+Load Region LR_IROM1 (Base: 0x08000000, Size: 0x00011314, Max: 0x00020000, ABSOLUTE, COMPRESSED[0x00010fd0])
+Execution Region ER_IROM1 (Exec base: 0x08000000, Load base: 0x08000000, Size: 0x00010f54, Max: 0x00020000, ABSOLUTE)
+Execution Region RW_IRAM1 (Exec base: 0x20000000, Load base: 0x08010f54, Size: 0x00000000, Max: 0x00020000, ABSOLUTE)
+Execution Region RW_IRAM2 (Exec base: 0x24000000, Load base: 0x08010f54, Size: 0x000066f8, Max: 0x00080000, ABSOLUTE, COMPRESSED[0x0000007c])
+Total RW  Size (RW Data + ZI Data)             26360 (  25.74kB)
+Total ROM Size (Code + RO Data + RW Data)      69584 (  67.95kB)
+Maximum Stack Usage =        444 bytes + Unknown(Cycles, Untraceable Function Pointers)
+[Stack]  Max Depth = 264 Call Chain = AppRuntime_FastISR -> OpenFOC_Run_20kHz -> FOC_DqToDuty -> fast_sin_cos
+[Stack]  Max Depth = 64 Call Chain = OpenFOC_Ramp_1ms -> FOC_StepAlignment -> FOC_FinishAlignment -> FOC_UpdateElectricalAngle -> Value_normalize
+[Stack]  Max Depth = 120 Call Chain = OpenFOC_Run_20kHz -> FOC_DqToDuty -> fast_sin_cos
+70c4b4d6ac055fb7284b5fe17b9b94a1d29bfece3143a9b88ae67c0960b40567  FOC_T_CommandBench.hex
+514de525ad863ab4edb01330ec8315d67b9c92ceabfda64eb95d04dc89d0dd05  FOC_T_CommandBench.axf
+aa0ab83cfa6bb2f016be295b97460ed1cd91a419f1f6371551a681ccf5f8a378  FOC_T_CommandBench.map
+Free: LR_IROM1 conservatively 60652 B, RW_IRAM2 497928 B.
+
+Host GCC 4.5.3, CPU register stubs. Cygwin FAST_CWD/path warnings nonfatal.
+PowerShell tests/run-command-host.ps1 with added alignment_to_pwm checks, pre/post refactor:
+before
+PASS: 13 scenarios, 612 assertions; synthetic HOST limits only.
+PASS: 455 FOC command integration assertions; CPU register stubs only
+command
+PASS: 13 scenarios, 612 assertions; synthetic HOST limits only.
+PASS: 455 FOC command integration assertions; CPU register stubs only
+run_command_bench_host
+PASS: 8 bench sequencer groups / 139 assertions; real command core, simulated port.
+PASS: 84 real command port assertions (BENCH=0); deterministic CPU stubs only
+PASS: 636 real command port assertions (BENCH=1); deterministic CPU stubs only
+PASS: 102 safety profile assertions; actual board_safety.c with CPU register stubs only
+PROFILE PASS: default_normal
+PROFILE PASS: explicit_normal
+PROFILE PASS: normal_disabled
+PROFILE PASS: bench_disabled
+PROFILE PASS: bench_missing_power
+PROFILE PASS: bench_gpio
+PROFILE PASS: bench_always_on
+PROFILE PASS: invalid_bench_value
+PROFILE PASS: normal_always_on
+PASS: bench/port/safety suites + 9 profile cases; no hardware operation
+run_runtime_boot_host
+PASS: 3576 startup identity assertions (actual runtime block)
+PASS: startup call ordering; no board/entropy-quality/physical timing proof.
+PASS: 175 ready-loss diagnostic assertions (actual runtime block)
+PASS: 27 ready-loss pairing handoff assertions
+PASS: extracted ready-loss diagnostics; full FastISR/sensor/IRQ timing is not modeled.
+PASS: 229 feedback age pairing assertions (production arm/completion and PublishSnapshot)
+PASS: 771 task interval assertions (actual background gate, capture, publish and snapshot copy)
+PASS: 232 ADC phase diagnostic assertions (actual current_sense block)
+PASS: source-order checks: ADC miss returns before JDR; capture follows original fault/disarm. Full IRQ execution and physical disable timing are NOT modeled.
+PASS: 639 bounded appTask waiting assertions (actual helper and StartAppTask)
+PASS: 9 normal appTask waiting assertions (actual unchanged StartAppTask branch)
+PASS: extracted Bench scheduling helper; external clock/OS blocking are modeled, not real RTOS timing or proof that every Until-OK physically blocks.
+PASS: 71243 Bench early-ADC processing assertions (actual runtime/monitor/GetRaw and math)
+PASS: 71243 normal late-ADC processing assertions (actual runtime/monitor/GetRaw and math)
+PASS: source-order checks: Bench safety gate precedes one early read before resolver/commands; raw processing remains at the original late angle point. Not a complete FastISR or physical same-frame timing model.
+run_idle_hook_host
+PASS: production cadence / telemetry / stack probes and idle configuration
+PASS: normal idle hook, 134 checks, 11 actual hook scans
+PASS: normal direct scheduled telemetry, 34 checks, 2 UART calls, 1 successful, 3 dropped
+PASS: bench idle hook, 139 checks, 11 actual hook scans
+PASS: bench deferred scheduled telemetry, 84 checks, 4 UART calls, 3 successful, 12 dropped
+run-can-host
+CAN protocol HOST PASS: 135945 assertions
+run-can-service-host
+CAN service HOST: 216 scenarios PASS
+Default script path Core/Src is stale. Used tests/run_telemetry_format_host.py --source App/Service/telemetry_format.c --include App/Service
+telemetry
+PASS: 9886809 assertions; 200005 independent snprintf comparisons; all capacity guards and failure buffers intact.
+
+FOC comparison with the above 009 pre-split source snapshot, same 16 fields as previous trace.
+85,000 ticks, 64 bytes/tick. htim1 ARR=2499. Command active [8,48005), [48007,84990).
+At i=35001 speed 12.5 -> -17.25 rpm. Iq limit 1.3 -> 0.03125 -> 0 -> 1.1 A at 30217/33550/34131.
+Angle (i%6283)*0.001, speed ((i%531)-250)*0.03125. Slow tick at i%20==19.
+Id ((i%51)-25)*0.125, Iq ((i%87)-41)*0.0625, current invalid at i%1001==0.
+Each family compared independently. Identical bytes for old/new and -O0/-O2 within each family.
+-msse2 -mfpmath=sse -O0/-O2 PASS SHA256 3344b6443e7404c699889ee673b3df31a7b5d5aeed000f6dfc3bcb91ed44bfb7
+default x87 -O0/-O2 PASS SHA256 7bec7b95284fea088471230ebd1ac1de79b8f43059f86d33861f566bd56d2f67
+
+009.03 / 2026-12-21 / Drive_V1 / refactor/foc-layers
+Base 60b8314bd6bd84720f89605f5f08a55150d43f23 + working tree PWM extraction. No hardware run.
+Changes to source, project and test inputs vs HEAD (SHA256):
+8cff43fe93902d3fa67c4dd35442af05f0bb8a2ad2309ad43e72590da03da385  App/Algorithm/open_foc.c
+954a58712de775bdabc8183bf777d721e06c0f669680e9660f2c52d6c235a700  App/Board/board_pwm.c
+4efe99ce6d3619718cea9887bfde3ec04bf2e6be03166f2524494d29a89ef56a  App/Board/board_pwm.h
+becb6c709aeca77f450c1a98096ecf3fbc7d0be17825a7ac273018ea8db2ee21  MDK-ARM/FOC_T.uvprojx
+fdd5a4a0409d096c46823f1764d55f2ae7363e4784c65c14964d31aa8b16d4c9  MDK-ARM/FOC_T.uvoptx
+9288d626dab4bfb5d443f663ba6360eb44ab6d416e45af0ca1ebb0cbbad1e5e7  tests/open_foc_command_host.c
+c22ce297ed85f8f8c3ab5f3128b50ecb1ef16075a120787fcdfa085bfbaa27e4  tests/run-command-host.ps1
+UV4 -r FOC_T.uvprojx -t <target> -j0 in build/009-03-mdk; ARMCC 5.06u7 build 960.
+Both targets 66 C files + 1 startup. One board_pwm.c entry per target, one BoardPWM_WriteDuty symbol per map.
+Both open_foc.d: board_pwm.h, motor_config.h, no tim.h or HAL. No change to ISR dispatch, ADC, resolver or safety sources.
+Linker stack excludes exceptions, nesting and unknown paths. Physical timing, PWM and shutoff NOT_RUN.
+Verified 197 source/header, project, startup and IOC files against the build copy.
+
+FOC_T
+Program Size: Code=59600 RO-data=904 RW-data=736 ZI-data=25040
+FromELF: creating hex file...
+"FOC_T\FOC_T.axf" - 0 Error(s), 0 Warning(s).
+Build Time Elapsed:  00:03:16
+Removing startup_stm32h750xx.o(HEAP), (512 bytes).
+ucHeap                                   0x240014b0   Data       16384  heap_4.o(.bss)
+STACK                                    0x240054b0   Section     4096  startup_stm32h750xx.o(STACK)
+foc_control                              0x240000fc   Data          48  open_foc.o(.data)
+__initial_sp                             0x240064b0   Data           0  startup_stm32h750xx.o(STACK)
+Load Region LR_IROM1 (Base: 0x08000000, Size: 0x0000ef38, Max: 0x00020000, ABSOLUTE, COMPRESSED[0x0000ecbc])
+Execution Region ER_IROM1 (Exec base: 0x08000000, Load base: 0x08000000, Size: 0x0000ec58, Max: 0x00020000, ABSOLUTE)
+Execution Region RW_IRAM1 (Exec base: 0x20000000, Load base: 0x0800ec58, Size: 0x00000000, Max: 0x00020000, ABSOLUTE)
+Execution Region RW_IRAM2 (Exec base: 0x24000000, Load base: 0x0800ec58, Size: 0x000064b0, Max: 0x00080000, ABSOLUTE, COMPRESSED[0x00000064])
+Total RW  Size (RW Data + ZI Data)             25776 (  25.17kB)
+Total ROM Size (Code + RO Data + RW Data)      60604 (  59.18kB)
+Maximum Stack Usage =        424 bytes + Unknown(Cycles, Untraceable Function Pointers)
+[Stack]  Max Depth = 216 Call Chain = AppRuntime_FastISR -> OpenFOC_Run_20kHz -> FOC_DqToDuty -> fast_sin_cos
+[Stack]  Max Depth = 64 Call Chain = OpenFOC_Ramp_1ms -> FOC_StepAlignment -> FOC_FinishAlignment -> FOC_UpdateElectricalAngle -> Value_normalize
+[Stack]  Max Depth = 120 Call Chain = OpenFOC_Run_20kHz -> FOC_DqToDuty -> fast_sin_cos
+740f21342d0a23945f99cfe290a8279686b55af11c7ea765ba8186382fb2aaa4  FOC_T.hex
+cc025e26173f5b2a5c206fd35103c2e0fee644398f6051de71e70c3ee53a6916  FOC_T.axf
+4dba7e0ed2d3abe7ef174e2533e34f6b18a0cb6638b3c13b605afc46ed43aa4b  FOC_T.map
+Free: LR_IROM1 conservatively 69832 B, RW_IRAM2 498512 B.
+
+FOC_T_CommandBench
+Program Size: Code=68508 RO-data=928 RW-data=960 ZI-data=25400
+FromELF: creating hex file...
+"FOC_T_CommandBench\FOC_T_CommandBench.axf" - 0 Error(s), 0 Warning(s).
+Build Time Elapsed:  00:03:11
+Removing startup_stm32h750xx.o(HEAP), (512 bytes).
+ucHeap                                   0x240016f4   Data       16384  heap_4.o(.bss)
+STACK                                    0x240056f8   Section     4096  startup_stm32h750xx.o(STACK)
+foc_control                              0x24000178   Data          48  open_foc.o(.data)
+__initial_sp                             0x240066f8   Data           0  startup_stm32h750xx.o(STACK)
+Load Region LR_IROM1 (Base: 0x08000000, Size: 0x000112fc, Max: 0x00020000, ABSOLUTE, COMPRESSED[0x00010fb8])
+Execution Region ER_IROM1 (Exec base: 0x08000000, Load base: 0x08000000, Size: 0x00010f3c, Max: 0x00020000, ABSOLUTE)
+Execution Region RW_IRAM1 (Exec base: 0x20000000, Load base: 0x08010f3c, Size: 0x00000000, Max: 0x00020000, ABSOLUTE)
+Execution Region RW_IRAM2 (Exec base: 0x24000000, Load base: 0x08010f3c, Size: 0x000066f8, Max: 0x00080000, ABSOLUTE, COMPRESSED[0x0000007c])
+Total RW  Size (RW Data + ZI Data)             26360 (  25.74kB)
+Total ROM Size (Code + RO Data + RW Data)      69560 (  67.93kB)
+Maximum Stack Usage =        444 bytes + Unknown(Cycles, Untraceable Function Pointers)
+[Stack]  Max Depth = 264 Call Chain = AppRuntime_FastISR -> OpenFOC_Run_20kHz -> FOC_DqToDuty -> fast_sin_cos
+[Stack]  Max Depth = 64 Call Chain = OpenFOC_Ramp_1ms -> FOC_StepAlignment -> FOC_FinishAlignment -> FOC_UpdateElectricalAngle -> Value_normalize
+[Stack]  Max Depth = 120 Call Chain = OpenFOC_Run_20kHz -> FOC_DqToDuty -> fast_sin_cos
+0b43b7705d362d87efb1cc6041807cc77897e836ec46ebeaf64eaef2ed3d8715  FOC_T_CommandBench.hex
+0ec7d5c270dc27f8488d70408227d6bfe56db9247203bdedcfa6a7a1a19b3591  FOC_T_CommandBench.axf
+b4662f8d7efbe552bec6fed46c9c017acb8c6a7a129d84000efea75210bebe79  FOC_T_CommandBench.map
+Free: LR_IROM1 conservatively 60676 B, RW_IRAM2 497928 B.
+
+command
+PASS: 13 scenarios, 612 assertions; synthetic HOST limits only.
+PASS: open_foc.c compiles without HAL or register stubs
+PASS: 465 FOC command integration assertions; CPU register stubs only
+
+run_command_bench_host
+PASS: 8 bench sequencer groups / 139 assertions; real command core, simulated port.
+PASS: 84 real command port assertions (BENCH=0); deterministic CPU stubs only
+PASS: 636 real command port assertions (BENCH=1); deterministic CPU stubs only
+PASS: 102 safety profile assertions; actual board_safety.c with CPU register stubs only
+PROFILE PASS: default_normal
+PROFILE PASS: explicit_normal
+PROFILE PASS: normal_disabled
+PROFILE PASS: bench_disabled
+PROFILE PASS: bench_missing_power
+PROFILE PASS: bench_gpio
+PROFILE PASS: bench_always_on
+PROFILE PASS: invalid_bench_value
+PROFILE PASS: normal_always_on
+PASS: bench/port/safety suites + 9 profile cases; no hardware operation
+
+run_runtime_boot_host
+PASS: 3576 startup identity assertions (actual runtime block)
+PASS: startup call ordering; no board/entropy-quality/physical timing proof.
+PASS: 175 ready-loss diagnostic assertions (actual runtime block)
+PASS: 27 ready-loss pairing handoff assertions
+PASS: extracted ready-loss diagnostics; full FastISR/sensor/IRQ timing is not modeled.
+PASS: 229 feedback age pairing assertions (production arm/completion and PublishSnapshot)
+PASS: 771 task interval assertions (actual background gate, capture, publish and snapshot copy)
+PASS: 232 ADC phase diagnostic assertions (actual current_sense block)
+PASS: source-order checks: ADC miss returns before JDR; capture follows original fault/disarm. Full IRQ execution and physical disable timing are NOT modeled.
+PASS: 639 bounded appTask waiting assertions (actual helper and StartAppTask)
+PASS: 9 normal appTask waiting assertions (actual unchanged StartAppTask branch)
+PASS: extracted Bench scheduling helper; external clock/OS blocking are modeled, not real RTOS timing or proof that every Until-OK physically blocks.
+PASS: 71243 Bench early-ADC processing assertions (actual runtime/monitor/GetRaw and math)
+PASS: 71243 normal late-ADC processing assertions (actual runtime/monitor/GetRaw and math)
+PASS: source-order checks: Bench safety gate precedes one early read before resolver/commands; raw processing remains at the original late angle point. Not a complete FastISR or physical same-frame timing model.
+
+run_idle_hook_host
+PASS: production cadence / telemetry / stack probes and idle configuration
+PASS: normal idle hook, 134 checks, 11 actual hook scans
+PASS: normal direct scheduled telemetry, 34 checks, 2 UART calls, 1 successful, 3 dropped
+PASS: bench idle hook, 139 checks, 11 actual hook scans
+PASS: bench deferred scheduled telemetry, 84 checks, 4 UART calls, 3 successful, 12 dropped
+
+GCC 4.5.3 with existing nonfatal Cygwin FAST_CWD/path warnings. CPU register stubs only.
+Same 85000 x 16-field input sequence as 009.02. Compared 60b8314 vs this build, new version links board_pwm.c.
+-msse2 -mfpmath=sse -O0/-O2 PASS SHA256 3344b6443e7404c699889ee673b3df31a7b5d5aeed000f6dfc3bcb91ed44bfb7
+default x87 -O0/-O2 PASS SHA256 7bec7b95284fea088471230ebd1ac1de79b8f43059f86d33861f566bd56d2f67
+Isolated comparison: previous FOC_WritePhaseDuty vs BoardPWM_WriteDuty, software override of swap in test TU only.
+ARR={0,1,7,999,1023,2499,65535}, 10^3 U/V/W triples per ARR from {-0.1,0,0.05,0.10,0.375,0.5,0.78,0.95,1,1.2}.
+x87 swap=0/1 and SSE swap=0/1 PASS, 7000 triples per case. No board setting changed.
+Initial fixture expected 950 at ARR=999 and upper clamp. Prior and new x87 both yield 949, SSE both yield 950.
+Permanent clamp check uses ARR=1023 (972 at upper clamp), avoiding a rounding boundary. Conversion formula unchanged.
+
+009.04 / 2026-12-22 / Drive_V1 / refactor/foc-layers
+Base a564714f65989efa7f5edb33a648db818dbec099 + current feedback / FOC / alpha-beta modulation refactor. Hardware NOT_RUN.
+Input SHA256 (source, tests, Keil):
+27c2852fede93ad69c0e9b9da9ca36b93a18006dd75f20c0cb36d8b61b0da475  App/Algorithm/current_feedback.c
+2422ca96e61dde882cebf5826364145dfe1a5934ab61e6b07dac82011363dcc1  App/Algorithm/current_feedback.h
+REMOVED App/Algorithm/current_monitor.c
+REMOVED App/Algorithm/current_monitor.h
+57fd921f9a9492347e186d0cff2a25782774804c28dd749b4a9bfd960f27563b  App/Algorithm/foc_config.h
+d417a662a8474742837038641683551a4aec119b7b6e0cf9147d192743b7868b  App/Algorithm/foc_identify.c
+470527fa7f544792ef15e3476e44ee289d2bdb340033a0bc3d48382e3c63795d  App/Algorithm/foc_identify.h
+b9a5ca90313170605e1eaf05e463160c9dff522e99d50924abd842eb1d8b5e80  App/Algorithm/foc_method.c
+72b38db4fde7590e3267e4b9877261fc951f75a9f95dcf63e167d6611aadfc4c  App/Algorithm/foc_method.h
+f90defedf3bef245282b90d45b7d1dee496f5ea486ac7e53cf653f2c31dc5405  App/Algorithm/foc_types.h
+d4480a92b6d553ba2198e24bce60ae2f56e98e6821442c52be5143ccae3fcb3d  App/Algorithm/open_foc.c
+7f08c3c4062d759873253aefd38d74f0470e8a6ab083e2ec95ac1dce8a49dad0  App/Algorithm/open_foc.h
+43e48624ad912bf0a245d5a83ed701e83f4edefdd20ae96bef7649698a50cabc  App/Application/app_runtime.c
+e039871edca53ed7d73ef24c5bb9723eeb7520c0c08c06622677fa1fd05de34a  App/Application/axis_state_machine.c
+efc8b9e8372df681023e16b9e7a5aef7df929125d338c6082bb666474983ed67  App/Board/motor_config.h
+5bc4443d9c1908da082af9d08601809b0c23be3b3ab3627b730ba0bad4b67bcf  App/Common/Xmath.c
+daf8da67f7be741c5dadc581a774a0d45f20a1aa53bd24598e21358a1cc72bcf  App/Common/Xmath.h
+fe3a585a02936e7eb091a0def7c03f428422f06d46d83a51b3c5733dcdd05517  MDK-ARM/FOC_T.uvoptx
+45bdc57b65da0a79c2ffb5dc6f546b27323d64654c02c26b45e376a9f7c07b7b  MDK-ARM/FOC_T.uvprojx
+bc01d70c22e1325c9cc824ae4a1bf72edf873188991aaebd43ec6659bd50af08  tests/open_foc_command_host.c
+6e97a0a0c3e098248e03cf4e6e7d0b922a1fa779987838d0ef3f8e50a4bbfc85  tests/run-command-host.ps1
+95ad03df708a000438074ad984332853ec8f5d7545deaaaad739019ba5208c4c  tests/run_runtime_boot_host.py
+UV4 -r FOC_T.uvprojx -t <target> -j0, then -b in build/009-04-mdk; ARMCC 5.06u7 build 960.
+Both targets 69 C + startup. XML source paths checked vs disk and uvoptx. Both maps discard SVPWM_SectorReference.
+No HAL/RTOS dependency in Algorithm or Xmath .d files. Static stack depths exclude IRQ nesting, hardware stacking, unresolved/indirect paths.
+Ordinary output still requires authorized source/config; Bench power disabled. No flash/board operation.
+Verified 205 source/header, project, startup and IOC files against the build copy.
+
+FOC_T
+Program Size: Code=60268 RO-data=952 RW-data=732 ZI-data=25052
+FromELF: creating hex file...
+"FOC_T\FOC_T.axf" - 0 Error(s), 0 Warning(s).
+Build Time Elapsed:  00:03:12
+Final incremental (speed dispatch cleanup / divider checks / identify header):
+compiling open_foc.c...
+compiling foc_identify.c...
+compiling foc_method.c...
+compiling app_runtime.c...
+linking...
+Program Size: Code=59696 RO-data=952 RW-data=732 ZI-data=25052
+FromELF: creating hex file...
+"FOC_T\FOC_T.axf" - 0 Error(s), 0 Warning(s).
+Build Time Elapsed:  00:00:11
+Removing startup_stm32h750xx.o(HEAP), (512 bytes).
+progress                                 0x24000040   Data           8  axis_state_machine.o(.data)
+executing                                0x24000048   Data           1  axis_state_machine.o(.data)
+sample_sequence                          0x240000c4   Data           4  current_feedback.o(.data)
+foc                                      0x240000c8   Data         224  open_foc.o(.data)
+axis                                     0x24000710   Data          12  axis_state_machine.o(.bss)
+calibration                              0x2400078c   Data          36  current_feedback.o(.bss)
+current                                  0x240007b0   Data          20  current_feedback.o(.bss)
+xStaticTimerQueue                        0x24000d10   Data          80  timers.o(.bss)
+ucStaticTimerQueueStorage                0x24000d60   Data         160  timers.o(.bss)
+Idle_TCB                                 0x24000e00   Data          92  cmsis_os2.o(.bss)
+Idle_Stack                               0x24000e5c   Data         512  cmsis_os2.o(.bss)
+Timer_TCB                                0x2400105c   Data          92  cmsis_os2.o(.bss)
+Timer_Stack                              0x240010b8   Data        1024  cmsis_os2.o(.bss)
+ucHeap                                   0x240014b8   Data       16384  heap_4.o(.bss)
+STACK                                    0x240054b8   Section     4096  startup_stm32h750xx.o(STACK)
+axisTaskHandle                           0x24000000   Data           4  freertos.o(.data)
+axis_stack_min_free_bytes                0x24000004   Data           4  freertos.o(.data)
+appTaskHandle                            0x24000008   Data           4  freertos.o(.data)
+__initial_sp                             0x240064b8   Data           0  startup_stm32h750xx.o(STACK)
+Load Region LR_IROM1 (Base: 0x08000000, Size: 0x0000efc4, Max: 0x00020000, ABSOLUTE, COMPRESSED[0x0000ed54])
+Execution Region ER_IROM1 (Exec base: 0x08000000, Load base: 0x08000000, Size: 0x0000ece8, Max: 0x00020000, ABSOLUTE)
+Execution Region RW_IRAM1 (Exec base: 0x20000000, Load base: 0x0800ece8, Size: 0x00000000, Max: 0x00020000, ABSOLUTE)
+Execution Region RW_IRAM2 (Exec base: 0x24000000, Load base: 0x0800ece8, Size: 0x000064b8, Max: 0x00080000, ABSOLUTE, COMPRESSED[0x0000006c])
+Total RW  Size (RW Data + ZI Data)             25784 (  25.18kB)
+Total ROM Size (Code + RO Data + RW Data)      60756 (  59.33kB)
+Maximum Stack Usage =        424 bytes + Unknown(Cycles, Untraceable Function Pointers)
+[Stack]  Max Depth = 232 Call Chain = AppRuntime_FastISR -> AxisMachine_RunFast -> OpenFOC_Run_20kHz -> FOC_CalculateDuty -> FOC_RunCurrentLoop -> FOC_PI_Run
+[Stack]  Max Depth = 120 Call Chain = AxisMachine_RunFast -> OpenFOC_Run_20kHz -> FOC_CalculateDuty -> FOC_RunCurrentLoop -> FOC_PI_Run
+[Stack]  Max Depth = 64 Call Chain = AxisMachine_RunSlow -> OpenFOC_Ramp_1ms -> FOC_RunSpeedLoop -> FOC_PI_Run
+[Stack]  Max Depth = 112 Call Chain = OpenFOC_Run_20kHz -> FOC_CalculateDuty -> FOC_RunCurrentLoop -> FOC_PI_Run
+[Stack]  Max Depth = 216 Call Chain = StartAppTask -> AppRuntime_ResolverStep -> AD2S1210_Run_1kHz -> AD2S1210_ReadNormalHAL -> HAL_SPI_TransmitReceive -> SPI_WaitOnFlagUntilTimeout
+[Stack]  Max Depth = 264 Call Chain = TIM1_UP_IRQHandler -> HAL_TIM_IRQHandler -> HAL_TIM_PeriodElapsedCallback -> AppRuntime_FastISR -> AxisMachine_RunFast -> OpenFOC_Run_20kHz -> FOC_CalculateDuty -> FOC_RunCurrentLoop -> FOC_PI_Run
+[Stack]  Max Depth = 40 Call Chain = vApplicationIdleHook -> uxTaskGetStackHighWaterMark
+[Stack]  Max Depth = 184 Call Chain = StartAxisTask -> AppRuntime_AxisStep -> SendTelemetry -> TelemetryFormat_SpeedCsv -> ToDecimalSpeed
+[Stack]  Max Depth = 104 Call Chain = prvIdleTask -> prvCheckTasksWaitingTermination -> prvDeleteTCB -> vPortFree -> xTaskResumeAll -> xTaskIncrementTick -> BoardSafety_Fatal -> BoardSafety_LatchFault -> BoardSafety_DisableOutputs -> GateInactive
+6a0aebc8833c6d142de6629fcc449a0495f7c611be1057925673beb38543c89e  FOC_T.hex
+94060d34acfee80eb03aec70e13659743805c9080fa19a91cf66717847d6c8f4  FOC_T.axf
+dea5b69ba361ad82a0de5c40c228f8e3c162e974422e081664017a83ddc53e60  FOC_T.map
+Free: LR_IROM1 conservatively 69692 B, RW_IRAM2 498504 B.
+
+FOC_T_CommandBench
+Program Size: Code=69272 RO-data=1020 RW-data=964 ZI-data=25412
+FromELF: creating hex file...
+"FOC_T_CommandBench\FOC_T_CommandBench.axf" - 0 Error(s), 0 Warning(s).
+Build Time Elapsed:  00:03:12
+Final incremental (speed dispatch cleanup / divider checks / identify header):
+compiling open_foc.c...
+compiling foc_identify.c...
+compiling foc_method.c...
+compiling app_runtime.c...
+linking...
+Program Size: Code=68700 RO-data=1020 RW-data=964 ZI-data=25412
+FromELF: creating hex file...
+"FOC_T_CommandBench\FOC_T_CommandBench.axf" - 0 Error(s), 0 Warning(s).
+Build Time Elapsed:  00:00:14
+Removing startup_stm32h750xx.o(HEAP), (512 bytes).
+progress                                 0x2400004c   Data           8  axis_state_machine.o(.data)
+executing                                0x24000054   Data           1  axis_state_machine.o(.data)
+sample_sequence                          0x24000148   Data           4  current_feedback.o(.data)
+foc                                      0x2400014c   Data         224  open_foc.o(.data)
+axis                                     0x24000810   Data          12  axis_state_machine.o(.bss)
+calibration                              0x240008cc   Data          36  current_feedback.o(.bss)
+current                                  0x240008f0   Data          20  current_feedback.o(.bss)
+xStaticTimerQueue                        0x24000f5c   Data          80  timers.o(.bss)
+ucStaticTimerQueueStorage                0x24000fac   Data         160  timers.o(.bss)
+Idle_TCB                                 0x2400104c   Data          92  cmsis_os2.o(.bss)
+Idle_Stack                               0x240010a8   Data         512  cmsis_os2.o(.bss)
+Timer_TCB                                0x240012a8   Data          92  cmsis_os2.o(.bss)
+Timer_Stack                              0x24001304   Data        1024  cmsis_os2.o(.bss)
+ucHeap                                   0x24001704   Data       16384  heap_4.o(.bss)
+STACK                                    0x24005708   Section     4096  startup_stm32h750xx.o(STACK)
+axisTaskHandle                           0x24000000   Data           4  freertos.o(.data)
+axis_stack_min_free_bytes                0x24000004   Data           4  freertos.o(.data)
+canTaskHandle                            0x24000008   Data           4  freertos.o(.data)
+can_stack_min_free_bytes                 0x2400000c   Data           4  freertos.o(.data)
+appTaskHandle                            0x24000010   Data           4  freertos.o(.data)
+__initial_sp                             0x24006708   Data           0  startup_stm32h750xx.o(STACK)
+Load Region LR_IROM1 (Base: 0x08000000, Size: 0x0001141c, Max: 0x00020000, ABSOLUTE, COMPRESSED[0x000110d8])
+Execution Region ER_IROM1 (Exec base: 0x08000000, Load base: 0x08000000, Size: 0x00011058, Max: 0x00020000, ABSOLUTE)
+Execution Region RW_IRAM1 (Exec base: 0x20000000, Load base: 0x08011058, Size: 0x00000000, Max: 0x00020000, ABSOLUTE)
+Execution Region RW_IRAM2 (Exec base: 0x24000000, Load base: 0x08011058, Size: 0x00006708, Max: 0x00080000, ABSOLUTE, COMPRESSED[0x00000080])
+Total RW  Size (RW Data + ZI Data)             26376 (  25.76kB)
+Total ROM Size (Code + RO Data + RW Data)      69848 (  68.21kB)
+Maximum Stack Usage =        424 bytes + Unknown(Cycles, Untraceable Function Pointers)
+[Stack]  Max Depth = 256 Call Chain = AppRuntime_FastISR -> AxisMachine_RunFast -> OpenFOC_Run_20kHz -> FOC_CalculateDuty -> FOC_RunCurrentLoop -> FOC_PI_Run
+[Stack]  Max Depth = 120 Call Chain = AxisMachine_RunFast -> OpenFOC_Run_20kHz -> FOC_CalculateDuty -> FOC_RunCurrentLoop -> FOC_PI_Run
+[Stack]  Max Depth = 64 Call Chain = AxisMachine_RunSlow -> OpenFOC_Ramp_1ms -> FOC_RunSpeedLoop -> FOC_PI_Run
+[Stack]  Max Depth = 112 Call Chain = OpenFOC_Run_20kHz -> FOC_CalculateDuty -> FOC_RunCurrentLoop -> FOC_PI_Run
+[Stack]  Max Depth = 264 Call Chain = StartAppTask -> AppRuntime_ResolverStep -> AD2S1210_Run_1kHz -> AD2S1210_ReadNormalHAL -> HAL_SPI_TransmitReceive -> SPI_WaitOnFlagUntilTimeout
+[Stack]  Max Depth = 288 Call Chain = TIM1_UP_IRQHandler -> HAL_TIM_IRQHandler -> HAL_TIM_PeriodElapsedCallback -> AppRuntime_FastISR -> AxisMachine_RunFast -> OpenFOC_Run_20kHz -> FOC_CalculateDuty -> FOC_RunCurrentLoop -> FOC_PI_Run
+[Stack]  Max Depth = 176 Call Chain = vApplicationIdleHook -> AppRuntime_ServiceIdleTelemetry -> TelemetryFormat_SpeedCsv -> ToDecimalSpeed
+[Stack]  Max Depth = 120 Call Chain = StartAxisTask -> WaitForStartup -> osThreadFlagsWait -> xTaskNotifyWait -> vPortExitCritical -> BoardSafety_Fatal -> BoardSafety_LatchFault -> BoardSafety_DisableOutputs -> GateInactive
+[Stack]  Max Depth = 396 Call Chain = StartCanTask -> AppRuntime_CanStep -> CanLink_Poll -> HandleTransaction -> CommitTransaction -> CheckTime -> TimeConfigurationValid -> HAL_RCCEx_GetPeriphCLKFreq -> HAL_RCCEx_GetD3PCLK1Freq -> HAL_RCC_GetHCLKFreq -> HAL_RCC_GetSysClockFreq
+[Stack]  Max Depth = 176 Call Chain = prvIdleTask -> vApplicationIdleHook -> AppRuntime_ServiceIdleTelemetry -> TelemetryFormat_SpeedCsv -> ToDecimalSpeed
+e0007b2211f68450d584ef6b614faec8c8fa7289bb07c48f2ef93f062efce0cb  FOC_T_CommandBench.hex
+94309cf92b2a0dc5dff6d402cc7386d3618aa360f957b3cfcd9e9baf71660a6e  FOC_T_CommandBench.axf
+e70b05b80216cd20415fc08c897b074394db7e542b7af9d6dd6100399534127a  FOC_T_CommandBench.map
+Free: LR_IROM1 conservatively 60388 B, RW_IRAM2 497912 B.
+
+probe
+PASS: C99 standalone and double include current_feedback.h
+PASS: C99 standalone and double include foc_config.h
+PASS: C99 standalone and double include foc_identify.h
+PASS: C99 standalone and double include foc_method.h
+PASS: C99 standalone and double include foc_pi.h
+PASS: C99 standalone and double include foc_types.h
+PASS: C99 standalone and double include open_foc.h
+PASS: C99 standalone and double include Xmath.h
+PASS: compile-time frequency probe 1000 Hz accepted
+PASS: compile-time frequency probe 0 Hz rejected
+PASS: compile-time frequency probe 999 Hz rejected
+PASS: compile-time frequency probe 1 Hz rejected
+
+command
+PASS: 13 scenarios, 612 assertions; synthetic HOST limits only.
+PASS: open_foc.c compiles without HAL or register stubs
+PASS: 710 FOC command integration assertions; CPU register stubs only
+
+run_runtime_boot_host
+PASS: 3576 startup identity assertions (actual runtime block)
+PASS: startup call ordering; no board/entropy-quality/physical timing proof.
+PASS: 175 ready-loss diagnostic assertions (actual runtime block)
+PASS: 27 ready-loss pairing handoff assertions
+PASS: extracted ready-loss diagnostics; full FastISR/sensor/IRQ timing is not modeled.
+PASS: 229 feedback age pairing assertions (production arm/completion and PublishSnapshot)
+PASS: 771 task interval assertions (actual background gate, capture, publish and snapshot copy)
+PASS: 232 ADC phase diagnostic assertions (actual current_sense block)
+PASS: source-order checks: ADC feedback isolated from JDR; capture follows original fault/disarm. Full IRQ execution and physical disable timing are NOT modeled.
+PASS: 659 bounded task startup, release and wait assertions (actual helper and StartAppTask)
+PASS: 21 normal task startup, release and wait assertions (actual StartAppTask branch)
+PASS: extracted Bench scheduling helper; external clock/OS blocking are modeled, not real RTOS timing or proof that every Until-OK physically blocks.
+PASS: 71269 Bench early-ADC processing assertions (actual runtime/feedback/GetRaw and math)
+PASS: 71269 normal late-ADC processing assertions (actual runtime/feedback/GetRaw and math)
+PASS: source order for Bench early ADC, Axis slow/fast, final permit, output, status and late reset. Not a complete FastISR or physical same-frame timing model.
+
+run_idle_hook_host
+PASS: production cadence / telemetry / stack probes and idle configuration
+PASS: normal idle hook, 146 checks, 11 actual hook scans
+PASS: normal direct scheduled telemetry, 35 checks, 2 UART calls, 1 successful, 3 dropped
+PASS: bench idle hook, 162 checks, 11 actual hook scans
+PASS: bench deferred scheduled telemetry, 68 checks, 4 UART calls, 3 successful, 12 dropped
+
+run_command_bench_host
+PASS: 8 bench sequencer groups / 139 assertions; real command core, simulated port.
+PASS: 84 real command port assertions (BENCH=0); deterministic CPU stubs only
+PASS: 636 real command port assertions (BENCH=1); deterministic CPU stubs only
+PASS: 102 safety profile assertions; actual board_safety.c with CPU register stubs only
+PROFILE PASS: default_normal
+PROFILE PASS: explicit_normal
+PROFILE PASS: normal_disabled
+PROFILE PASS: bench_disabled
+PROFILE PASS: bench_missing_power
+PROFILE PASS: bench_gpio
+PROFILE PASS: bench_always_on
+PROFILE PASS: invalid_bench_value
+PROFILE PASS: normal_always_on
+PASS: bench/port/safety suites + 9 profile cases; no hardware operation
+
+run-can-host
+CAN protocol HOST PASS: 135945 assertions
+
+run-can-service-host
+CAN service HOST: 216 scenarios PASS
+
+GCC 4.5.3 / C99 host stubs. Existing non-fatal FAST_CWD and Windows path warnings.
+tests/run-command-host.ps1; tests/run_runtime_boot_host.py --output-dir build/009-04-host; tests/run_idle_hook_host.py;
+tests/run_command_bench_host.py; tests/run-can-host.ps1; tests/run-can-service-host.ps1.
+Local old/new harness. Baseline App sources match git HEAD. Synthetic inputs only. One loop of 85000 control ticks per profile.
+Valid at [8,48005) and [48007,84990); approval before both starts; new epoch on restart. Slow call on i%20==19, task step every 20.
+12.5 then -17.25 rpm at 35001; Iq limits 1.3/0.03125/0/1.1 at ticks 0/30217/33550/34131. Current invalid each 1001 ticks.
+Resolver angle (i%6283)*0.001 rad, speed ((i%531)-250)*0.03125 rpm. DQ profile: ((i%51)-25)*0.125, ((i%87)-41)*0.0625 A.
+Raw profile: 6096 samples (1000,2000,3000,500); then (1001,2000+i%51-25,3000+i%87-41,500). Compare previous ProcessRaw to CurrentFeedback_Process + FOC_TransformCurrent.
+16 floats/tick: logical duties, angle, speed and Iq references, 3 integrals, 3 outputs, execution phase, 3 CCRs. Byte-for-byte comparison within each floating point mode.
+dq sse -O0/-O2 PASS SHA256 3344b6443e7404c699889ee673b3df31a7b5d5aeed000f6dfc3bcb91ed44bfb7
+dq x87 -O0/-O2 PASS SHA256 7bec7b95284fea088471230ebd1ac1de79b8f43059f86d33861f566bd56d2f67
+raw sse -O0/-O2 PASS SHA256 28a5aa1c8a1aa1bbc84646be92a20d8e30b190648db22451ad2b51dc64355b23
+raw x87 -O0/-O2 PASS SHA256 66c0fc54ee94d14c59e29b255cef6143f131aac8cb6de4c243b4fbea78d65277

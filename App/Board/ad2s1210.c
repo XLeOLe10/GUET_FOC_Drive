@@ -1,4 +1,5 @@
 #include "ad2s1210.h"
+#include "motor_config.h"
 #include "app_policy.h"
 #include "main.h"
 #include "spi.h"
@@ -25,7 +26,6 @@
 #define AD2S1210_TWO_PI                    6.28318530718f
 #define AD2S1210_POSITION_SCALE_RAD        (AD2S1210_TWO_PI / 65536.0f)
 #define AD2S1210_VEL_MAX_RPS_16BIT         122.0703125f
-#define AD2S1210_RESOLVER_POLE_PAIRS       4.0f
 #define AD2S1210_SPEED_FILTER_ALPHA        0.10f
 #define AD2S1210_SLOW_LINK_DIAG             0U
 #define AD2S1210_VALID_STREAK_REQUIRED       100U
@@ -315,7 +315,7 @@ static float AD2S1210_PositionDeltaToMechanicalRPM(
     }
     *speed_valid = 1U;
     return (float)delta *
-           (60.0f / 65536.0f / AD2S1210_RESOLVER_POLE_PAIRS) *
+           (60.0f / 65536.0f / RESOLVER_POLE_PAIRS) *
            ((float)SystemCoreClock / (float)elapsed_cycles);
 }
 
@@ -993,7 +993,7 @@ float AD2S1210_VelocityToMechanicalRPM(int16_t velocity_raw)
 {
     return ((float)velocity_raw / 32768.0f) *
            AD2S1210_VEL_MAX_RPS_16BIT * 60.0f /
-           AD2S1210_RESOLVER_POLE_PAIRS;
+           RESOLVER_POLE_PAIRS;
 }
 
 float AD2S1210_GetRealtimeSpeedRPM(void)

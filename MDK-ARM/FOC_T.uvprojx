@@ -339,7 +339,7 @@
               <MiscControls></MiscControls>
               <Define>USE_PWR_LDO_SUPPLY,USE_HAL_DRIVER,STM32H750xx</Define>
               <Undefine></Undefine>
-              <IncludePath>../Core/Inc;../App/Application;../App/Algorithm;../App/Algorithm/math;../App/Service;../App/Board;../Drivers/STM32H7xx_HAL_Driver/Inc;../Drivers/STM32H7xx_HAL_Driver/Inc/Legacy;../Drivers/CMSIS/Device/ST/STM32H7xx/Include;../Drivers/CMSIS/Include;../Middlewares/Third_Party/FreeRTOS/Source/include;../Middlewares/Third_Party/FreeRTOS/Source/CMSIS_RTOS_V2;../Middlewares/Third_Party/FreeRTOS/Source/portable/RVDS/ARM_CM4F</IncludePath>
+              <IncludePath>../Core/Inc;../App/Application;../App/Algorithm;../App/Common;../App/Service;../App/Board;../Drivers/STM32H7xx_HAL_Driver/Inc;../Drivers/STM32H7xx_HAL_Driver/Inc/Legacy;../Drivers/CMSIS/Device/ST/STM32H7xx/Include;../Drivers/CMSIS/Include;../Middlewares/Third_Party/FreeRTOS/Source/include;../Middlewares/Third_Party/FreeRTOS/Source/CMSIS_RTOS_V2;../Middlewares/Third_Party/FreeRTOS/Source/portable/RVDS/ARM_CM4F</IncludePath>
             </VariousControls>
           </Cads>
           <Aads>
@@ -683,6 +683,11 @@
               <FilePath>../App/Application/axis_status.c</FilePath>
             </File>
             <File>
+              <FileName>axis_state_machine.c</FileName>
+              <FileType>1</FileType>
+              <FilePath>../App/Application/axis_state_machine.c</FilePath>
+            </File>
+            <File>
               <FileName>app_runtime.c</FileName>
               <FileType>1</FileType>
               <FilePath>../App/Application/app_runtime.c</FilePath>
@@ -693,9 +698,9 @@
           <GroupName>App/Algorithm</GroupName>
           <Files>
             <File>
-              <FileName>current_monitor.c</FileName>
+              <FileName>current_feedback.c</FileName>
               <FileType>1</FileType>
-              <FilePath>../App/Algorithm/current_monitor.c</FilePath>
+              <FilePath>../App/Algorithm/current_feedback.c</FilePath>
             </File>
             <File>
               <FileName>open_foc.c</FileName>
@@ -703,9 +708,19 @@
               <FilePath>../App/Algorithm/open_foc.c</FilePath>
             </File>
             <File>
-              <FileName>Xmath.c</FileName>
+              <FileName>foc_pi.c</FileName>
               <FileType>1</FileType>
-              <FilePath>../App/Algorithm/math/Xmath.c</FilePath>
+              <FilePath>../App/Algorithm/foc_pi.c</FilePath>
+            </File>
+            <File>
+              <FileName>foc_method.c</FileName>
+              <FileType>1</FileType>
+              <FilePath>../App/Algorithm/foc_method.c</FilePath>
+            </File>
+            <File>
+              <FileName>foc_identify.c</FileName>
+              <FileType>1</FileType>
+              <FilePath>../App/Algorithm/foc_identify.c</FilePath>
             </File>
           </Files>
         </Group>
@@ -746,6 +761,11 @@
               <FileName>ad2s1210.c</FileName>
               <FileType>1</FileType>
               <FilePath>../App/Board/ad2s1210.c</FilePath>
+            </File>
+            <File>
+              <FileName>board_pwm.c</FileName>
+              <FileType>1</FileType>
+              <FilePath>../App/Board/board_pwm.c</FilePath>
             </File>
           </Files>
         </Group>
@@ -1683,6 +1703,16 @@
                   </Cads>
                 </FileArmAds>
               </FileOption>
+            </File>
+          </Files>
+        </Group>
+        <Group>
+          <GroupName>App/Common</GroupName>
+          <Files>
+            <File>
+              <FileName>Xmath.c</FileName>
+              <FileType>1</FileType>
+              <FilePath>../App/Common/Xmath.c</FilePath>
             </File>
           </Files>
         </Group>
@@ -2024,7 +2054,7 @@
               <MiscControls></MiscControls>
               <Define>USE_PWR_LDO_SUPPLY,USE_HAL_DRIVER,STM32H750xx,AXIS_COMMAND_BENCH_ENABLE=1,BOARD_POWER_STAGE_MODE=0</Define>
               <Undefine></Undefine>
-              <IncludePath>../Core/Inc;../App/Application;../App/Algorithm;../App/Algorithm/math;../App/Service;../App/Board;../Drivers/STM32H7xx_HAL_Driver/Inc;../Drivers/STM32H7xx_HAL_Driver/Inc/Legacy;../Drivers/CMSIS/Device/ST/STM32H7xx/Include;../Drivers/CMSIS/Include;../Middlewares/Third_Party/FreeRTOS/Source/include;../Middlewares/Third_Party/FreeRTOS/Source/CMSIS_RTOS_V2;../Middlewares/Third_Party/FreeRTOS/Source/portable/RVDS/ARM_CM4F</IncludePath>
+              <IncludePath>../Core/Inc;../App/Application;../App/Algorithm;../App/Common;../App/Service;../App/Board;../Drivers/STM32H7xx_HAL_Driver/Inc;../Drivers/STM32H7xx_HAL_Driver/Inc/Legacy;../Drivers/CMSIS/Device/ST/STM32H7xx/Include;../Drivers/CMSIS/Include;../Middlewares/Third_Party/FreeRTOS/Source/include;../Middlewares/Third_Party/FreeRTOS/Source/CMSIS_RTOS_V2;../Middlewares/Third_Party/FreeRTOS/Source/portable/RVDS/ARM_CM4F</IncludePath>
             </VariousControls>
           </Cads>
           <Aads>
@@ -2266,6 +2296,11 @@
               <FilePath>../App/Application/axis_status.c</FilePath>
             </File>
             <File>
+              <FileName>axis_state_machine.c</FileName>
+              <FileType>1</FileType>
+              <FilePath>../App/Application/axis_state_machine.c</FilePath>
+            </File>
+            <File>
               <FileName>app_runtime.c</FileName>
               <FileType>1</FileType>
               <FilePath>../App/Application/app_runtime.c</FilePath>
@@ -2327,9 +2362,9 @@
           <GroupName>App/Algorithm</GroupName>
           <Files>
             <File>
-              <FileName>current_monitor.c</FileName>
+              <FileName>current_feedback.c</FileName>
               <FileType>1</FileType>
-              <FilePath>../App/Algorithm/current_monitor.c</FilePath>
+              <FilePath>../App/Algorithm/current_feedback.c</FilePath>
             </File>
             <File>
               <FileName>open_foc.c</FileName>
@@ -2337,9 +2372,19 @@
               <FilePath>../App/Algorithm/open_foc.c</FilePath>
             </File>
             <File>
-              <FileName>Xmath.c</FileName>
+              <FileName>foc_pi.c</FileName>
               <FileType>1</FileType>
-              <FilePath>../App/Algorithm/math/Xmath.c</FilePath>
+              <FilePath>../App/Algorithm/foc_pi.c</FilePath>
+            </File>
+            <File>
+              <FileName>foc_method.c</FileName>
+              <FileType>1</FileType>
+              <FilePath>../App/Algorithm/foc_method.c</FilePath>
+            </File>
+            <File>
+              <FileName>foc_identify.c</FileName>
+              <FileType>1</FileType>
+              <FilePath>../App/Algorithm/foc_identify.c</FilePath>
             </File>
           </Files>
         </Group>
@@ -2431,6 +2476,11 @@
               <FileName>ad2s1210.c</FileName>
               <FileType>1</FileType>
               <FilePath>../App/Board/ad2s1210.c</FilePath>
+            </File>
+            <File>
+              <FileName>board_pwm.c</FileName>
+              <FileType>1</FileType>
+              <FilePath>../App/Board/board_pwm.c</FilePath>
             </File>
           </Files>
         </Group>
@@ -3215,6 +3265,16 @@
                   </Cads>
                 </FileArmAds>
               </FileOption>
+            </File>
+          </Files>
+        </Group>
+        <Group>
+          <GroupName>App/Common</GroupName>
+          <Files>
+            <File>
+              <FileName>Xmath.c</FileName>
+              <FileType>1</FileType>
+              <FilePath>../App/Common/Xmath.c</FilePath>
             </File>
           </Files>
         </Group>

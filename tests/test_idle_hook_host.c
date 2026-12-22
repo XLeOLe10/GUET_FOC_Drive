@@ -1,4 +1,4 @@
-/* Production idle hook, appTask due-time branch, telemetry handoff and CSV format.
+/* Production idle hook, axisTask due-time branch, telemetry handoff and CSV format.
  * Inject task releases at the formatter and UART boundaries. HAL, time and stack
  * are simulated; scheduler/IRQ latency and wire delivery require hardware. */
 #include <stdint.h>
@@ -20,6 +20,12 @@ static unsigned checks;
 
 static unsigned app_task_token;
 static void *appTaskHandle;
+static uint32_t axis_stack_min_free_bytes = UINT32_MAX;
+static void *axisTaskHandle;
+#if AXIS_COMMAND_BENCH_ENABLE
+static uint32_t can_stack_min_free_bytes = UINT32_MAX;
+static void *canTaskHandle;
+#endif
 static uint32_t mock_tick;
 static uint32_t mock_scan_elapsed;
 static UBaseType_t mock_free_words;
@@ -35,6 +41,10 @@ static uint32_t HAL_GetTick(void)
 static UBaseType_t uxTaskGetStackHighWaterMark(TaskHandle_t task)
 {
     CHECK(task != NULL);
+    if (task == axisTaskHandle) return 100U;
+#if AXIS_COMMAND_BENCH_ENABLE
+    if (task == canTaskHandle) return 200U;
+#endif
     CHECK(task == (TaskHandle_t)&app_task_token);
     ++scan_calls;
     /* Advance elapsed time as if the low-priority scan had been preempted. */
@@ -105,17 +115,8 @@ static int HAL_UART_Transmit_IT(UART_HandleTypeDef *port, uint8_t *data, uint16_
 
 static void run_background_due(uint32_t now)
 {
-#if AXIS_COMMAND_BENCH_ENABLE
-    static struct { uint32_t telemetry_cycles; } work_timing;
-    static uint32_t app_task_phase;
-    uint32_t section_started;
-#endif
     mock_tick = now;
 #include "telemetry_cadence.h"
-#if AXIS_COMMAND_BENCH_ENABLE
-    (void)work_timing.telemetry_cycles;
-    CHECK(app_task_phase == 0U);
-#endif
 }
 
 static void sample(float reference, float feedback, uint32_t now)
@@ -175,7 +176,7 @@ static void test_telemetry(void)
     sample(12.5f, -3.0f, 5U);
 #if AXIS_COMMAND_BENCH_ENABLE
     /* Empty/uncreated task or disabled stack measurement must not cause a
-     * transmit from appTask. The first idle after creation consumes the pair. */
+     * transmit from axisTask. The first idle after creation consumes the pair. */
     CHECK(format_calls == 0U && uart_calls == 0U);
     telemetry_ref_rpm = 99.0f;
     telemetry_feedback_rpm = -88.0f;
@@ -293,7 +294,16 @@ int main(void)
     expect_no_scan(1999U);
 
     /* Keep a conservative historic minimum even if a later scan looks larger. */
+    CHECK(axis_stack_min_free_bytes == UINT32_MAX);
+    axisTaskHandle = &axis_stack_min_free_bytes;
+#if AXIS_COMMAND_BENCH_ENABLE
+    canTaskHandle = &can_stack_min_free_bytes;
+#endif
     expect_scan(2000U, 0U, 800U, 2800U);
+    CHECK(axis_stack_min_free_bytes == 400U);
+#if AXIS_COMMAND_BENCH_ENABLE
+    CHECK(can_stack_min_free_bytes == 800U);
+#endif
     expect_scan(3000U, 0U, 600U, 2400U);
 #if AXIS_COMMAND_BENCH_ENABLE
     app_stack_probe_enabled = 0U;

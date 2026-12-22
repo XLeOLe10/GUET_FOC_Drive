@@ -12,8 +12,8 @@ typedef struct {
     uint32_t captured;
     uint32_t previous_total_us;
     uint32_t previous_acquisition_us;
-    uint32_t previous_telemetry_us; /* appTask enqueue time on the Bench */
-    uint32_t previous_diagnostics_us;
+    uint32_t previous_telemetry_us; /* reserved, zero since task split */
+    uint32_t previous_diagnostics_us; /* reserved, zero since task split */
     uint32_t sample_interval_us;
     uint32_t between_tasks_us;
     uint32_t current_entry_to_sample_us;
@@ -37,8 +37,8 @@ void AppRuntime_ServiceIdleTelemetry(void);
 #define APP_READY_LOSS_FAULT     (1UL << 6)
 /* First active-command NOT_READY revoke, frozen by TIM1 after disarm.
  * Ages refer to the exact feedback copy used for that ready decision.
- * task_phase is a coarse task marker: 0 unmarked work/waiting, 1 acquisition,
- * 2 CAN, 3 telemetry enqueue, 4 diagnostics; it is not a PC or a SAMPLE-edge record.
+ * task_phase marks resolver acquisition (1) or other time (0).
+ * It does not identify the running task or a physical SAMPLE edge.
  * Counters are observations at capture, not proof of this event's cause.
  * Read only when captured=1; no field is an input to control or recovery. */
 typedef struct {
@@ -71,7 +71,7 @@ typedef struct {
     uint32_t between_steps_cycles;
     uint32_t entry_to_edge_cycles;
     /* Subsets of old_edge_to_end_cycles in the same source step. Both stay
-     * UINT32_MAX if inconsistent. Zero queue time is expected when telemetry was not due. */
+     * UINT32_MAX if inconsistent. Queue time stays zero since the task split. */
     uint32_t old_edge_to_acquisition_end_cycles;
     uint32_t old_telemetry_queue_cycles;
 } AppTaskIntervalTrace;
@@ -98,7 +98,11 @@ uint32_t AppRuntime_GetBootIdentity(uint32_t words[4]);
 
 void AppRuntime_Init(void);           /* main, before scheduler */
 void AppRuntime_TaskStart(void);      /* appTask, once */
-void AppRuntime_BackgroundStep(void); /* appTask, once per scheduled period */
+void AppRuntime_ResolverStep(void);   /* appTask, scheduled acquisition */
+void AppRuntime_AxisStep(void);       /* axisTask */
+#if AXIS_COMMAND_BENCH_ENABLE
+void AppRuntime_CanStep(void);        /* canTask */
+#endif
 void AppRuntime_FastISR(void);        /* TIM1 IRQ0, no RTOS API */
 
 extern volatile uint32_t app_task_iterations;

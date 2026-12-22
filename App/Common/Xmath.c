@@ -161,8 +161,30 @@ static void Overmod(float *d, float *q){
     }
 }
 
-// 电机SVPWM空间矢量调制函数
-void SVPWM(float d, float q, float sin_phi, float cos_phi, float *d_u, float *d_v, float *d_w){
+/* Center the three phases with common-mode injection. Board owns final limits. */
+void SVPWM(float u_alpha, float u_beta, float *d_u, float *d_v, float *d_w)
+{
+    float ua, ub, uc, u_max, u_min, offset;
+
+    ua = u_alpha;
+    ub = -0.5f * u_alpha + XMATH_SQRT3_BY_2 * u_beta;
+    uc = -0.5f * u_alpha - XMATH_SQRT3_BY_2 * u_beta;
+
+    u_max = ua;
+    if (ub > u_max) u_max = ub;
+    if (uc > u_max) u_max = uc;
+    u_min = ua;
+    if (ub < u_min) u_min = ub;
+    if (uc < u_min) u_min = uc;
+
+    offset = 0.5f - 0.5f * (u_max + u_min);
+    *d_u = ua + offset;
+    *d_v = ub + offset;
+    *d_w = uc + offset;
+}
+
+/* Reference only: legacy sector timing uses a different voltage scale. */
+void SVPWM_SectorReference(float d, float q, float sin_phi, float cos_phi, float *d_u, float *d_v, float *d_w){
   d = Value_Limit(d,1,-1);   // 限幅函数
   q = Value_Limit(q,1,-1);
 

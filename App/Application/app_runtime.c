@@ -3,6 +3,7 @@
 #include "rng.h"
 #include "app_policy.h"
 #include "axis_status.h"
+#include "axis_state_machine.h"
 #include "axis_command.h"
 #include "board_config.h"
 #if AXIS_COMMAND_BENCH_ENABLE
@@ -11,7 +12,8 @@
 #endif
 #include "board_safety.h"
 #include "current_sense.h"
-#include "current_monitor.h"
+#include "current_feedback.h"
+#include "foc_config.h"
 #include "ad2s1210.h"
 #include "open_foc.h"
 #include "tim.h"
@@ -21,8 +23,6 @@
 #include "cmsis_os.h"
 #include "telemetry_format.h"
 
-#define CURRENT_LOOP_UQ_FF_NORM      0.0f
-#define RESOLVER_TEST_UQ_NORM        0.02f
 #define RESOLVER_DYNAMIC_TEST_LOCKOUT 0U
 
 /* Device fault bits remain diagnostic-only. Transport/age validity is enforced.
@@ -167,7 +167,7 @@ static volatile uint8_t runtime_started;
 static volatile uint8_t power_pwm_prepared;
 static uint8_t speed_loop_divider;
 #if AXIS_COMMAND_BENCH_ENABLE
-static volatile uint32_t command_bench_ready; /* atomic scalar TIM1 -> appTask */
+static volatile uint32_t command_bench_ready; /* atomic scalar TIM1 -> canTask */
 volatile AppGapTrace app_gap_trace = {
     0U, UINT32_MAX, UINT32_MAX, UINT32_MAX, UINT32_MAX,
     0U, 0U, 0U, 0U, 0U, 0U, 0U, 0U
@@ -224,8 +224,8 @@ static void CaptureTaskInterval(uint32_t previous_ready, uint32_t previous_end,
     app_task_interval_trace.between_steps_cycles = entry_offset - end_offset;
     app_task_interval_trace.entry_to_edge_cycles = span - entry_offset;
 
-    /* Both details belong to the source step. The driver marker follows
-     * publication; the telemetry measurement only covers the later queue attempt. */
+    /* The driver marker follows publication. The legacy queue field stays
+     * zero because axisTask now handles telemetry independently. */
     acquisition_offset = (uint32_t)(previous_work_timing.acquisition_end_cycles - source_edge);
     if ((acquisition_offset <= end_offset) &&
         (previous_work_timing.telemetry_cycles <= end_offset - acquisition_offset))
@@ -338,7 +338,7 @@ static void CaptureReadyLoss(uint32_t previous_permit, uint32_t epoch_before,
 }
 /* READY LOSS TRACE END */
 
-/* appTask reads diagnostic mirrors on STATUS/FAULT and STOP result rereads.
+/* canTask reads diagnostic mirrors on STATUS/FAULT and STOP result rereads.
  * PRIMASK excludes TIM1 IRQ0 while copying. Mirrors can reflect different
  * publication times (e.g. fault before next permit update); never authorize
  * control from this snapshot. Fatal/NMI paths disable outputs and do not return. */
@@ -465,7 +465,7 @@ static void PreparePowerPWM(void)
 
 #if AXIS_COMMAND_BENCH_ENABLE
 /* BENCH TELEMETRY BEGIN */
-/* Single Cortex-M core: appTask is the sole producer and runs above Idle.
+/* Single Cortex-M core: axisTask is the sole producer and runs above Idle.
  * Keep the slot occupied even while Idle is preempted in the formatter/HAL. */
 enum { TELEMETRY_SLOT_FREE, TELEMETRY_SLOT_QUEUED, TELEMETRY_SLOT_EXPIRED };
 static volatile uint32_t telemetry_pending;
@@ -527,7 +527,7 @@ void AppRuntime_ServiceIdleTelemetry(void)
     }
     else
     {
-        /* appTask can increment this same counter for a later due sample. */
+        /* axisTask can increment this same counter for a later due sample. */
         uint32_t saved = __get_PRIMASK();
         __disable_irq();
         current_telemetry_drop_count++;
@@ -587,17 +587,14 @@ void AppRuntime_Init(void)
     BoardSafety_InitSafe();
     InitBootIdentity(); /* MX_RNG_Init has completed; TIM7 tick is live. */
     CurrentSense_Init();
-    CurrentMonitor_Init();
+    CurrentFeedback_Init();
     AD2S1210_Init();
     if ((AD2S1210_IsInitialized() == 0U) || (ad2s_dwt_ready == 0U))
     {
         BoardSafety_Fatal(BOARD_FAULT_SENSOR_INIT);
     }
-    OpenFOC_Init();
-    OpenFOC_SetUqVoltageNorm(CURRENT_LOOP_UQ_FF_NORM);
-    foc_uq_open_loop_norm = RESOLVER_TEST_UQ_NORM;
+    AxisMachine_Init();
     AxisCommandPort_Init();
-    OpenFOC_ApplyCommand(NULL);
     /* Actual center-aligned period = 2*ARR*(PSC+1) CPU clocks (both 200 MHz). */
     foc_isr_budget_cycles = 2U * htim1.Init.Period * (htim1.Init.Prescaler + 1U);
     feedback_age_limit_cycles = (SystemCoreClock / 1000U) * APP_FEEDBACK_MAX_AGE_MS;
@@ -641,13 +638,11 @@ void AppRuntime_TaskStart(void)
     }
 }
 
-void AppRuntime_BackgroundStep(void)
+void AppRuntime_ResolverStep(void)
 {
-    uint32_t now;
 #if AXIS_COMMAND_BENCH_ENABLE
     uint32_t entry_cycles = DWT->CYCCNT;
     uint32_t gap_before = ad2s_sample_gap_count;
-    uint32_t section_started;
     AppWorkTiming work_timing;
     work_timing.telemetry_cycles = 0U;
     work_timing.diagnostic_cycles = 0U;
@@ -663,15 +658,42 @@ void AppRuntime_BackgroundStep(void)
         CaptureTaskInterval(previous_work_ready, previous_body_end_cycles, entry_cycles);
     /* TASK INTERVAL CHECK END */
     CaptureSampleGap(entry_cycles, gap_before);
-    /* Task-side sticky expiry observation prevents a stopped TIM1 consumer
-     * from seeing a wrapped raw timestamp as a new lease. No output writes. */
-    app_task_phase = 2U;
-    AxisCommandPort_ObserveTime();
-    CanLink_Poll(); /* bounded link service, after resolver sampling */
     app_task_phase = 0U;
 #endif
+    app_task_iterations++;
+#if AXIS_COMMAND_BENCH_ENABLE
+    previous_work_timing = work_timing;
+    previous_body_misses = app_task_deadline_misses;
+    previous_work_ready = (uint32_t)(CurrentFeedback_IsReady() != 0U);
+    previous_body_end_cycles = DWT->CYCCNT;
+#endif
+}
+
+#if AXIS_COMMAND_BENCH_ENABLE
+void AppRuntime_CanStep(void)
+{
+    /* Sticky expiry observation and publication have a single owner. */
+    AxisCommandPort_ObserveTime();
+    CanLink_Poll();
+}
+#endif
+
+void AppRuntime_AxisStep(void)
+{
+    uint32_t now;
+    uint32_t started;
+    uint32_t saved = __get_PRIMASK();
+    /* TIM1 has priority zero: a FreeRTOS task critical section alone would
+     * not exclude it. Only fixed-size lifecycle decisions run masked. */
+    __disable_irq();
+    started = DWT->CYCCNT;
+    AxisMachine_TaskStep();
+    __DMB();
+    RecordCriticalCycles(started);
+    __set_PRIMASK(saved);
+
 #if (BOARD_POWER_STAGE_MODE != BOARD_POWER_STAGE_DISABLED)
-    if ((power_pwm_prepared == 0U) && (CurrentMonitor_IsReady() != 0U) &&
+    if ((power_pwm_prepared == 0U) && (CurrentFeedback_IsReady() != 0U) &&
         (board_fault_mask == 0U))
     {
         PreparePowerPWM();
@@ -684,11 +706,7 @@ void AppRuntime_BackgroundStep(void)
     {
         last_telemetry_tick = now;
 #if AXIS_COMMAND_BENCH_ENABLE
-        app_task_phase = 3U;
-        section_started = DWT->CYCCNT;
         QueueTelemetry(now);
-        work_timing.telemetry_cycles = (uint32_t)(DWT->CYCCNT - section_started);
-        app_task_phase = 0U;
 #else
         SendTelemetry();
 #endif
@@ -696,25 +714,10 @@ void AppRuntime_BackgroundStep(void)
     if ((uint32_t)(now - last_diagnostic_tick) >= APP_DIAGNOSTIC_PERIOD_MS)
     {
         last_diagnostic_tick = now;
-#if AXIS_COMMAND_BENCH_ENABLE
-        app_task_phase = 4U;
-        section_started = DWT->CYCCNT;
-#endif
         /* Full stack scanning belongs to the preemptible idle hook. */
         app_heap_free_bytes = (uint32_t)xPortGetFreeHeapSize();
         app_heap_min_free_bytes = (uint32_t)xPortGetMinimumEverFreeHeapSize();
-#if AXIS_COMMAND_BENCH_ENABLE
-        work_timing.diagnostic_cycles = (uint32_t)(DWT->CYCCNT - section_started);
-        app_task_phase = 0U;
-#endif
     }
-    app_task_iterations++;
-#if AXIS_COMMAND_BENCH_ENABLE
-    previous_work_timing = work_timing;
-    previous_body_misses = app_task_deadline_misses;
-    previous_work_ready = (uint32_t)(CurrentMonitor_IsReady() != 0U);
-    previous_body_end_cycles = DWT->CYCCNT;
-#endif
 }
 
 void AppRuntime_FastISR(void)
@@ -722,8 +725,9 @@ void AppRuntime_FastISR(void)
     AD2S1210_FeedbackSnapshot snapshot;
     const AxisCommandFrame *command_frame;
     uint8_t command_permit;
+    uint8_t active_phase;
     uint32_t started = DWT->CYCCNT;
-    uint32_t before;
+    CurrentRaw raw;
     uint32_t now_ms;
     uint32_t now_cycles;
     uint32_t saved;
@@ -740,11 +744,6 @@ void AppRuntime_FastISR(void)
     uint32_t ready_current;
     uint32_t ready_lockout;
     uint32_t ready_fault;
-    uint16_t raw_u;
-    uint16_t raw_v;
-    uint16_t raw_w;
-    uint16_t raw_bus;
-    uint8_t raw_valid;
 #endif
 
     if (runtime_started == 0U)
@@ -758,16 +757,15 @@ void AppRuntime_FastISR(void)
 #endif
     if (board_fault_mask != 0U)
     {
-        foc_run_request = 0U;
         BoardSafety_DisableOutputs();
     }
 #if AXIS_COMMAND_BENCH_ENABLE
     /* ADC EARLY READ BEGIN: tested from this production block on the host. */
     /* Only this ISR iteration owns these codes. A miss is never retried later. */
-    raw_valid = CurrentSense_HasNewSample();
-    if (raw_valid != 0U)
+    sample_ok = CurrentSense_HasNewSample();
+    if (sample_ok != 0U)
     {
-        CurrentSense_GetRaw(&raw_u, &raw_v, &raw_w, &raw_bus);
+        CurrentSense_GetRaw(&raw.u, &raw.v, &raw.w, &raw.bus);
     }
     /* ADC EARLY READ END */
 #endif
@@ -786,7 +784,6 @@ void AppRuntime_FastISR(void)
     if ((board_output_enabled != 0U) && (feedback_ok == 0U))
     {
         BoardSafety_LatchFault(BOARD_FAULT_FEEDBACK);
-        foc_run_request = 0U;
     }
     /* Whole command handoff precedes every slow/fast control calculation.
      * START before readiness is rejected now, never deferred into auto-start. */
@@ -795,43 +792,44 @@ void AppRuntime_FastISR(void)
      * remains compiled out; no test frame is installed in the FOC controller. */
     previous_permit = axis_command_permit;
     epoch_before = axis_command_epoch;
-    ready_current = CurrentMonitor_IsReady();
+    ready_current = CurrentFeedback_IsReady();
     ready_lockout = resolver_dynamic_test_lockout_active;
     ready_fault = board_fault_mask;
     command_bench_ready = (uint32_t)APP_CAN_ENABLE(1U, 1U,
         ready_current, feedback_ok, ready_fault, ready_lockout);
     command_frame = AxisCommandPort_BeginCycle(now_ms, command_bench_ready);
     command_permit = (uint8_t)(command_frame != NULL);
-    OpenFOC_ApplyCommand(NULL);
+    AxisMachine_BeginCycle(NULL, ready_current, board_fault_mask);
 #else
     command_frame = AxisCommandPort_BeginCycle(now_ms,
         (uint32_t)APP_CAN_ENABLE(1U, power_pwm_prepared,
-            CurrentMonitor_IsReady(), feedback_ok, board_fault_mask,
+            CurrentFeedback_IsReady(), feedback_ok, board_fault_mask,
             resolver_dynamic_test_lockout_active));
     command_permit = (uint8_t)(command_frame != NULL);
-    OpenFOC_ApplyCommand(command_frame);
+    AxisMachine_BeginCycle(command_frame, CurrentFeedback_IsReady(), board_fault_mask);
 #endif
     if (board_fault_mask == 0U)
     {
         OpenFOC_SetRotorFeedback(snapshot.position_rad, snapshot.speed_rpm, feedback_ok);
         speed_loop_divider++;
-        if (speed_loop_divider >= 20U)
+        if (speed_loop_divider >= FOC_SPEED_DIVIDER)
         {
             speed_loop_divider = 0U;
-            OpenFOC_Ramp_1ms();
+            AxisMachine_RunSlow();
         }
     }
 
     /* ADC RAW PROCESS BEGIN: tested from this production block on the host. */
-    before = monitor_sample_sequence;
-#if AXIS_COMMAND_BENCH_ENABLE
-    /* Keep calibration and Park here, with the angle updated above. */
-    if (raw_valid != 0U)
-        CurrentMonitor_ProcessRaw_20kHz(foc_theta, raw_u, raw_v, raw_w, raw_bus);
-#else
-    CurrentMonitor_Run_20kHz(foc_theta);
+#if !AXIS_COMMAND_BENCH_ENABLE
+    sample_ok = CurrentSense_HasNewSample();
+    if (sample_ok != 0U)
+    {
+        CurrentSense_GetRaw(&raw.u, &raw.v, &raw.w, &raw.bus);
+    }
 #endif
-    sample_ok = (uint8_t)(monitor_sample_sequence != before);
+    /* Consume exactly one fresh frame. A calibration frame still counts
+     * for ADC timing, but cannot enter the current PI. */
+    OpenFOC_SetPhaseCurrent(sample_ok ? CurrentFeedback_Process(&raw) : NULL);
     /* ADC RAW PROCESS END */
     if (sample_ok == 0U)
     {
@@ -851,7 +849,7 @@ void AppRuntime_FastISR(void)
             BoardSafety_LatchFault(reason);
             AxisCommandPort_RejectActive(AXIS_CMD_FAULT);
             command_permit = 0U;
-            OpenFOC_ApplyCommand(NULL);
+            AxisMachine_Disarm(CurrentFeedback_IsReady(), board_fault_mask);
 #if AXIS_COMMAND_BENCH_ENABLE
             /* Freeze the driver's actual failed check only AFTER normal
              * fault/disarm. No live ADC flags are reread here. */
@@ -866,17 +864,17 @@ void AppRuntime_FastISR(void)
     if (board_fault_mask == 0U)
     {
         /* All control-state writes stay in this ISR after startup. */
-        OpenFOC_SetCurrentFeedback(monitor_id_a, monitor_iq_a,
-            (uint8_t)((CurrentMonitor_IsReady() != 0U) && (sample_ok != 0U)));
-        OpenFOC_EnforceCommandLimit();
-        OpenFOC_Run_20kHz();
+        AxisMachine_RunFast();
     }
+
+    /* State can veto output, never grant permission. TIM1 is the sole writer. */
+    active_phase = AxisMachine_IsActive();
 
     /* Observe existing prerequisites. This diagnostic has no control authority. */
     if (axis_command_configured == 0U) status_inhibits |= AXIS_INHIBIT_COMMAND_CONFIG;
     if (command_permit == 0U) status_inhibits |= AXIS_INHIBIT_NO_COMMAND;
     if (power_pwm_prepared == 0U) status_inhibits |= AXIS_INHIBIT_PWM_NOT_PREPARED;
-    if (CurrentMonitor_IsReady() == 0U) status_inhibits |= AXIS_INHIBIT_CURRENT_OFFSETS;
+    if (CurrentFeedback_IsReady() == 0U) status_inhibits |= AXIS_INHIBIT_CURRENT_OFFSETS;
     if (snapshot.valid == 0U) status_inhibits |= AXIS_INHIBIT_POSITION;
     if (snapshot.speed_valid == 0U) status_inhibits |= AXIS_INHIBIT_SPEED;
     if (feedback_fresh == 0U) status_inhibits |= AXIS_INHIBIT_FEEDBACK_AGE;
@@ -894,20 +892,19 @@ void AppRuntime_FastISR(void)
         status_inhibits |= AXIS_INHIBIT_NO_COMMAND;
     }
     allow = (uint8_t)APP_CAN_ENABLE(command_permit, power_pwm_prepared,
-        CurrentMonitor_IsReady(), (uint8_t)(feedback_ok && sample_ok),
+        CurrentFeedback_IsReady(), (uint8_t)(feedback_ok && sample_ok),
         board_fault_mask, resolver_dynamic_test_lockout_active);
-    BoardSafety_SetOutputsEnabled(allow);
+    BoardSafety_SetOutputsEnabled((uint8_t)(allow && active_phase));
     if (board_fault_mask != 0U) status_inhibits |= AXIS_INHIBIT_FAULT;
     AxisStatus_Publish(board_output_enabled,
-        (uint32_t)(OpenFOC_GetRunPhase() == FOC_PHASE_ALIGNING), status_inhibits);
-    telemetry_ref_rpm = foc_speed_ref_rpm;
-    telemetry_feedback_rpm = foc_speed_feedback_rpm;
+        AxisMachine_IsAligning(), status_inhibits);
+    OpenFOC_GetSpeed(&telemetry_ref_rpm, &telemetry_feedback_rpm);
     __DMB();
     RecordCriticalCycles(critical_started);
     __set_PRIMASK(saved);
     /* Any final expiry/fault already removed hardware permission. Reset PI
      * outside PRIMASK; TIM1 still owns these private control variables. */
-    if (command_permit == 0U) OpenFOC_ApplyCommand(NULL);
+    AxisMachine_EndCycle(command_permit, CurrentFeedback_IsReady(), board_fault_mask);
 #if AXIS_COMMAND_BENCH_ENABLE
     /* Cold diagnostic only, after FinalPermit published the revoke and output
      * handling completed. Its bounded copy cost is included in this ISR time. */

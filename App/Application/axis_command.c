@@ -29,7 +29,7 @@ typedef struct {
 } CommandTime;
 static CommandTime pending_time;
 static CommandTime active_time;
-/* Runtime appTask-only writer, TIM1 reader; never decreases or wraps. Task
+/* Runtime publisher-only writer, TIM1 reader; never decreases or wraps. Task
  * observes/updates under the same PRIMASK lock as publication. This durable
  * rejection watermark covers a live task while TIM1/HAL tick are stalled. */
 static volatile uint32_t expired_through_seq;
@@ -64,7 +64,13 @@ static void GuardTimedCommands(void)
     }
 }
 #endif
-extern osThreadId_t appTaskHandle;
+#if AXIS_COMMAND_BENCH_ENABLE
+extern osThreadId_t canTaskHandle;
+#define PUBLISHER_TASK canTaskHandle
+#else
+extern osThreadId_t axisTaskHandle;
+#define PUBLISHER_TASK axisTaskHandle
+#endif
 
 volatile uint32_t axis_command_configured;
 volatile uint32_t axis_command_epoch;
@@ -81,7 +87,7 @@ static uint32_t IsPublisher(void)
 {
     if (__get_IPSR() != 0U) return 0U;
     if (osKernelGetState() != osKernelRunning) return 0U;
-    return (uint32_t)(osThreadGetId() == appTaskHandle);
+    return (uint32_t)((PUBLISHER_TASK != NULL) && (osThreadGetId() == PUBLISHER_TASK));
 }
 
 static void Unlock(uint32_t saved, uint32_t started)
