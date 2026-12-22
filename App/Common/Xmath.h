@@ -24,7 +24,9 @@ float fast_cos(float x);
 void fast_sin_cos(float x, float *sin_x, float *cos_x);
 
 /* Space-vector modulation and coordinate transforms. */
-void SVPWM(float d, float q, float sin_phi, float cos_phi, float *d_u, float *d_v, float *d_w);
+void SVPWM(float alpha, float beta, float *du, float *dv, float *dw);
+/* Legacy dq scale, for comparison only. */
+void SVPWM_SectorReference(float d, float q, float sin_phi, float cos_phi, float *d_u, float *d_v, float *d_w);
 void clarke(float *i_alpha, float *i_beta, float i_a, float i_b);
 void park(float *i_d, float *i_q, float i_alpha, float i_beta, float sine, float cosine);
 void ipark(float *u_alpha, float *u_beta, float u_d, float u_q, float sine, float cosine);

@@ -698,9 +698,9 @@
           <GroupName>App/Algorithm</GroupName>
           <Files>
             <File>
-              <FileName>current_monitor.c</FileName>
+              <FileName>current_feedback.c</FileName>
               <FileType>1</FileType>
-              <FilePath>../App/Algorithm/current_monitor.c</FilePath>
+              <FilePath>../App/Algorithm/current_feedback.c</FilePath>
             </File>
             <File>
               <FileName>open_foc.c</FileName>
@@ -711,6 +711,16 @@
               <FileName>foc_pi.c</FileName>
               <FileType>1</FileType>
               <FilePath>../App/Algorithm/foc_pi.c</FilePath>
+            </File>
+            <File>
+              <FileName>foc_method.c</FileName>
+              <FileType>1</FileType>
+              <FilePath>../App/Algorithm/foc_method.c</FilePath>
+            </File>
+            <File>
+              <FileName>foc_identify.c</FileName>
+              <FileType>1</FileType>
+              <FilePath>../App/Algorithm/foc_identify.c</FilePath>
             </File>
           </Files>
         </Group>
@@ -2352,9 +2362,9 @@
           <GroupName>App/Algorithm</GroupName>
           <Files>
             <File>
-              <FileName>current_monitor.c</FileName>
+              <FileName>current_feedback.c</FileName>
               <FileType>1</FileType>
-              <FilePath>../App/Algorithm/current_monitor.c</FilePath>
+              <FilePath>../App/Algorithm/current_feedback.c</FilePath>
             </File>
             <File>
               <FileName>open_foc.c</FileName>
@@ -2365,6 +2375,16 @@
               <FileName>foc_pi.c</FileName>
               <FileType>1</FileType>
               <FilePath>../App/Algorithm/foc_pi.c</FilePath>
+            </File>
+            <File>
+              <FileName>foc_method.c</FileName>
+              <FileType>1</FileType>
+              <FilePath>../App/Algorithm/foc_method.c</FilePath>
+            </File>
+            <File>
+              <FileName>foc_identify.c</FileName>
+              <FileType>1</FileType>
+              <FilePath>../App/Algorithm/foc_identify.c</FilePath>
             </File>
           </Files>
         </Group>

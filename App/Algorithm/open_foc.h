@@ -1,89 +1,25 @@
-#ifndef __OPEN_FOC_H
-#define __OPEN_FOC_H
+#ifndef OPEN_FOC_H
+#define OPEN_FOC_H
 
-#include <stdint.h>
 #include "axis_command_core.h"
-#include "foc_pi.h"
+#include "current_feedback.h"
 
-typedef enum
-{
-    FOC_CONTROL_CURRENT_LOOP = 0,
-    FOC_CONTROL_SPEED_CURRENT_LOOP = 1,
-    FOC_CONTROL_RESOLVER_OPEN_LOOP_TEST = 2
-} FOC_ControlState;
-
-/* Axis owns execution order and all lifecycle decisions. */
+/* Startup, then TIM1 only. Axis owns run permission. */
 void OpenFOC_Init(void);
+void OpenFOC_Stop(void);
 void OpenFOC_ResetMotion(void);
+void OpenFOC_ApplyCommand(const AxisCommandFrame *frame);
+void OpenFOC_MirrorAxis(uint8_t running, uint8_t aligning);
+void OpenFOC_SetRotorFeedback(float angle_rad, float rpm, uint8_t valid);
+void OpenFOC_SetPhaseCurrent(const CurrentFeedback *sample);
+void OpenFOC_GetSpeed(volatile float *reference, volatile float *measured);
+
 void OpenFOC_BeginAlignment(void);
 void OpenFOC_StepAlignment(void);
 void OpenFOC_FinishAlignment(void);
 void OpenFOC_Ramp_1ms(void);
+void OpenFOC_EnforceCommandLimit(void);
 void OpenFOC_Run_20kHz(uint8_t align);
 void OpenFOC_WriteNeutral(void);
-void OpenFOC_ApplyCommand(const AxisCommandFrame *frame);
-void OpenFOC_EnforceCommandLimit(void);
-void OpenFOC_SetVoltageNorm(float uq_norm);
-void OpenFOC_SetUqVoltageNorm(float uq_norm);
-void OpenFOC_SetRotorFeedback(float resolver_angle_rad,
-                              float resolver_speed_rpm,
-                              uint8_t valid);
-void OpenFOC_SetIdFeedback(float id_a, uint8_t valid);
-void OpenFOC_SetCurrentFeedback(float id_a, float iq_a, uint8_t valid);
-void OpenFOC_Stop(void);
-
-/* TIM1 owns controller state. Gains remain visible in Keil Watch.
- * D/Q outputs are normalized voltages, speed output is Iq in amperes. */
-typedef struct
-{
-    FOC_PI d;
-    FOC_PI q;
-    FOC_PI speed;
-} FOC_Controllers;
-
-extern volatile FOC_Controllers foc_control;
-
-/* Diagnostic command mirrors. Direct Watch edits do not grant a run. */
-extern volatile uint8_t foc_run_request;
-extern volatile FOC_ControlState foc_control_state_request;
-extern volatile FOC_ControlState foc_control_state_active;
-
-extern volatile float foc_du;
-extern volatile float foc_dv;
-extern volatile float foc_dw;
-extern volatile float foc_theta;
-extern volatile float foc_current_rpm;
-/* Compatibility observation only; Axis owns the actual state. */
-extern volatile uint8_t foc_aligning;
-extern volatile float foc_align_u_norm;
-extern volatile uint8_t foc_auto_calibrate_offset;
-extern volatile float foc_resolver_direction;
-extern volatile float foc_speed_feedback_direction;
-extern volatile float foc_theta_offset_rad;
-
-extern volatile float foc_id_ref_a;
-extern volatile float foc_current_loop_iq_ref_a;
-extern volatile float foc_current_loop_uq_ff_norm;
-extern volatile float foc_iq_ref_a;
-extern volatile float foc_uq_ff;
-extern volatile float foc_uq_open_loop_norm;
-extern volatile float foc_current_pi_u_limit_norm;
-extern volatile float foc_current_pi_i_limit_norm;
-extern volatile float foc_current_test_ref_limit_a;
-
-extern volatile float foc_speed_target_rpm;
-extern volatile float foc_speed_ref_rpm;
-extern volatile float foc_speed_feedback_rpm;
-extern volatile float foc_speed_iq_limit_a;
-extern volatile int8_t foc_speed_step_command;
-
-/* Resolver/open-loop commissioning state (state 2).
-   Pole-pair estimate = |electrical rpm command| / |resolver mechanical rpm|. */
-extern volatile float foc_open_loop_test_speed_rpm;
-extern volatile float foc_open_loop_test_pole_pairs;
-extern volatile float foc_open_loop_electrical_rpm;
-extern volatile float foc_pole_pair_estimate_raw;
-extern volatile float foc_pole_pair_estimate;
-extern volatile uint8_t foc_pole_pair_estimate_valid;
 
 #endif

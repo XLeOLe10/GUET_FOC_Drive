@@ -35,10 +35,7 @@ void AxisMachine_Init(void)
     progress.calibrated = 0U;
     progress.fault_latched = 0U;
     executing = 0U;
-    foc_run_request = 0U;
-    foc_aligning = 0U;
     OpenFOC_Init();
-    OpenFOC_ApplyCommand(NULL);
 }
 
 void AxisMachine_TaskStep(void)
@@ -86,14 +83,13 @@ uint8_t AxisMachine_IsAligning(void)
 void AxisMachine_Disarm(uint8_t calibrated, uint32_t faults)
 {
     if (executing != 0U) OpenFOC_Stop();
+    else OpenFOC_ApplyCommand(NULL);
     executing = 0U;
     progress.requested_epoch = 0U;
     progress.alignment_ticks = 0U;
     progress.calibrated = calibrated;
     if (faults != 0U) progress.fault_latched = 1U;
-    OpenFOC_ApplyCommand(NULL);
-    foc_run_request = 0U;
-    foc_aligning = 0U;
+    OpenFOC_MirrorAxis(0U, 0U);
 }
 
 void AxisMachine_BeginCycle(const AxisCommandFrame *frame, uint8_t calibrated,
@@ -119,13 +115,12 @@ void AxisMachine_BeginCycle(const AxisCommandFrame *frame, uint8_t calibrated,
     /* Consume the live validated frame, never an old task-side copy. */
     OpenFOC_ApplyCommand(frame);
     executing = 1U;
-    foc_run_request = 1U;
-    foc_aligning = AxisMachine_IsAligning();
+    OpenFOC_MirrorAxis(1U, AxisMachine_IsAligning());
 }
 
 void AxisMachine_RunSlow(void)
 {
-    foc_speed_step_command = 0;
+    OpenFOC_MirrorAxis(executing, AxisMachine_IsAligning());
     if (executing == 0U)
     {
         if (progress.fault_latched == 0U) OpenFOC_ResetMotion();
@@ -139,7 +134,7 @@ void AxisMachine_RunSlow(void)
         if (progress.alignment_ticks == axis.align_until)
         {
             OpenFOC_FinishAlignment();
-            foc_aligning = 0U;
+            OpenFOC_MirrorAxis(1U, 0U);
         }
         /* Current PI can run this tick. Speed PI waits until the next. */
         return;

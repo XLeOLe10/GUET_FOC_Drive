@@ -600,16 +600,16 @@ def check_adc_runtime_order(repo, source):
         "if (sample_ok == 0U) reason |= BOARD_FAULT_ADC_FRAME;",
         "uint32_t capture_adc_fault =", "BoardSafety_LatchFault(reason);",
         "AxisCommandPort_RejectActive(AXIS_CMD_FAULT);", "command_permit = 0U;",
-        "AxisMachine_Disarm(CurrentMonitor_IsReady(), board_fault_mask);", "if (capture_adc_fault != 0U)")]
+        "AxisMachine_Disarm(CurrentFeedback_IsReady(), board_fault_mask);", "if (capture_adc_fault != 0U)")]
     assert positions == sorted(positions)
     assert re.search(r"capture_adc_fault\s*=.*?board_fault_mask == 0U.*?command_permit != 0U.*?sample_ok == 0U", gate, re.S)
-    assert source.index("CurrentMonitor_Run_20kHz(foc_theta);") < fault_start
+    assert source.index("OpenFOC_SetPhaseCurrent(") < fault_start
     safety = (repo / "App/Board/board_safety.c").read_text(encoding="utf-8")
     latch = safety.split("void BoardSafety_LatchFault(uint32_t reason)", 1)[1].split("\n}", 1)[0]
     assert latch.index("BoardSafety_DisableOutputs();") < latch.index("board_fault_mask |= reason;")
-    monitor = (repo / "App/Algorithm/current_monitor.c").read_text(encoding="utf-8")
-    assert re.search(r"if\s*\(CurrentSense_HasNewSample\(\) == 0U\)\s*\{\s*return;\s*\}\s*CurrentSense_GetRaw\(", monitor)
-    return "PASS: source-order checks: ADC miss returns before JDR; capture follows original fault/disarm. Full IRQ execution and physical disable timing are NOT modeled.\n"
+    monitor = (repo / "App/Algorithm/current_feedback.c").read_text(encoding="utf-8")
+    assert "CurrentSense_" not in monitor and "clarke(" not in monitor and "park(" not in monitor
+    return "PASS: source-order checks: ADC feedback isolated from JDR; capture follows original fault/disarm. Full IRQ execution and physical disable timing are NOT modeled.\n"
 
 
 TASK_WAIT_HARNESS = r"""
@@ -900,13 +900,13 @@ int main(void)
 ADC_EARLY_HARNESS = r"""
 #include <stdio.h>
 #include <stdlib.h>
-#include "current_monitor.h"
+#include "current_feedback.h"
 #include "current_sense.h"
 #include "Xmath.h"
 #include "motor_config.h"
 
 /* Only hardware ready/timing is a stub. Actual GetRaw reads these JDRs;
- * actual monitor processing calls the real math library through observers. */
+ * actual feedback processing calls the real math library through observers. */
 typedef struct { volatile uint32_t JDR1, JDR2; } HostAdcRaw;
 typedef struct { HostAdcRaw *Instance; } HostRawHandle;
 static HostAdcRaw raw_adc[3];
@@ -972,7 +972,13 @@ static void ObservePark(float *id, float *iq, float alpha, float beta, float sin
 #define clarke ObserveClarke
 #define fast_sin_cos ObserveSinCos
 #define park ObservePark
-#include "current_monitor_process_under_test.h"
+#include "current_feedback.c"
+#include "foc_method.c"
+#include "open_foc.c"
+void BoardPWM_WriteDuty(float du, float dv, float dw)
+{
+    (void)du; (void)dv; (void)dw;
+}
 #undef clarke
 #undef fast_sin_cos
 #undef park
@@ -986,21 +992,17 @@ static uint8_t Iteration(uint8_t early_ready, uint8_t late_ready,
                          const uint16_t first[4], const uint16_t later[4],
                          float early_angle, float late_angle)
 {
-#if AXIS_COMMAND_BENCH_ENABLE
-    uint16_t raw_u = 0xEEEEU, raw_v = 0xEEEEU, raw_w = 0xEEEEU, raw_bus = 0xEEEEU;
-    uint8_t raw_valid;
-#endif
-    uint32_t before;
+    CurrentRaw raw = {0xEEEEU, 0xEEEEU, 0xEEEEU, 0xEEEEU};
     uint8_t sample_ok;
-    float foc_theta = early_angle;
+    foc.runtime.theta_e = early_angle;
     checks = reads = raw_accesses = 0U;
     SetHardware(first); hardware_ready = early_ready; phase = 1U;
 #if AXIS_COMMAND_BENCH_ENABLE
 #include "runtime_adc_early_under_test.h"
 #endif
     /* Simulate intervening rotor/command work and another hardware conversion.
-     * These are external changes, not a substitute for the monitor algorithm. */
-    SetHardware(later); hardware_ready = late_ready; foc_theta = late_angle;
+     * These are external changes, not a substitute for the feedback algorithm. */
+    SetHardware(later); hardware_ready = late_ready; foc.runtime.theta_e = late_angle;
     phase = 3U;
 #include "runtime_adc_process_under_test.h"
     return sample_ok;
@@ -1014,10 +1016,10 @@ static void CheckMissingDoesNotAdvance(void)
 {
     static const uint16_t first[4] = {111U, 222U, 333U, 444U};
     static const uint16_t later[4] = {3111U, 3222U, 3333U, 3444U};
-    uint32_t saved_sequence = monitor_sample_sequence, saved_settle = settle_count, saved_cal = cal_count;
-    uint32_t saved_u = sum_u, saved_v = sum_v, saved_w = sum_w;
-    uint8_t saved_ready = CurrentMonitor_IsReady();
-    float saved_bus = monitor_vbus_v, saved_id = monitor_id_a, saved_iq = monitor_iq_a;
+    uint32_t saved_sequence = sample_sequence, saved_settle = calibration.settle_count, saved_cal = calibration.cal_count;
+    uint32_t saved_u = calibration.sum_u, saved_v = calibration.sum_v, saved_w = calibration.sum_w;
+    uint8_t saved_ready = CurrentFeedback_IsReady();
+    float saved_bus = current.vbus, saved_id = foc.feedback.id_a, saved_iq = foc.feedback.iq_a;
     unsigned saved_park_calls = park_calls;
 #if AXIS_COMMAND_BENCH_ENABLE
     /* Ready arriving later must not trigger a second check or reuse last frame. */
@@ -1025,11 +1027,12 @@ static void CheckMissingDoesNotAdvance(void)
 #else
     CHECK(Iteration(1U, 0U, first, later, 0.0f, 0.8f) == 0U);
 #endif
+    CHECK(foc.feedback.current_valid == 0U);
     CHECK(checks == 1U && reads == 0U && raw_accesses == 0U);
-    CHECK(monitor_sample_sequence == saved_sequence && settle_count == saved_settle && cal_count == saved_cal);
-    CHECK(sum_u == saved_u && sum_v == saved_v && sum_w == saved_w);
-    CHECK(CurrentMonitor_IsReady() == saved_ready && monitor_vbus_v == saved_bus);
-    CHECK(monitor_id_a == saved_id && monitor_iq_a == saved_iq && park_calls == saved_park_calls);
+    CHECK(sample_sequence == saved_sequence && calibration.settle_count == saved_settle && calibration.cal_count == saved_cal);
+    CHECK(calibration.sum_u == saved_u && calibration.sum_v == saved_v && calibration.sum_w == saved_w);
+    CHECK(CurrentFeedback_IsReady() == saved_ready && current.vbus == saved_bus);
+    CHECK(foc.feedback.id_a == saved_id && foc.feedback.iq_a == saved_iq && park_calls == saved_park_calls);
 }
 static void Calibrate(void)
 {
@@ -1040,25 +1043,26 @@ static void Calibrate(void)
     static const uint16_t later[4] = {1000U, 2000U, 3000U, 400U};
 #endif
     uint32_t i;
-    CHECK(CURRENT_MONITOR_SETTLE_SAMPLES == 2000U && CURRENT_MONITOR_CAL_SAMPLES == 4096U);
+    CHECK(SETTLE_SAMPLES == 2000U && CAL_SAMPLES == 4096U);
     for (i = 1U; i <= 2000U; i++) {
         CHECK(Iteration(1U, 1U, baseline, later, 0.1f, 0.9f) == 1U);
         CheckReadOnce();
-        CHECK(monitor_sample_sequence == i && settle_count == i && cal_count == 0U);
-        CHECK(sum_u == 0U && sum_v == 0U && sum_w == 0U && CurrentMonitor_IsReady() == 0U);
+        CHECK(sample_sequence == i && calibration.settle_count == i && calibration.cal_count == 0U);
+        CHECK(calibration.sum_u == 0U && calibration.sum_v == 0U && calibration.sum_w == 0U && CurrentFeedback_IsReady() == 0U);
         if (i == 1000U) CheckMissingDoesNotAdvance();
     }
     for (i = 1U; i <= 4096U; i++) {
         CHECK(Iteration(1U, 1U, baseline, later, 0.1f, 0.9f) == 1U);
         CheckReadOnce();
-        CHECK(monitor_sample_sequence == 2000U + i && settle_count == 2000U && cal_count == i);
-        CHECK(sum_u == 1000U * i && sum_v == 2000U * i && sum_w == 3000U * i);
-        CHECK(CurrentMonitor_IsReady() == (uint8_t)(i == 4096U));
+        CHECK(sample_sequence == 2000U + i && calibration.settle_count == 2000U && calibration.cal_count == i);
+        CHECK(calibration.sum_u == 1000U * i && calibration.sum_v == 2000U * i && calibration.sum_w == 3000U * i);
+        CHECK(CurrentFeedback_IsReady() == (uint8_t)(i == 4096U));
         if (i == 2048U) CheckMissingDoesNotAdvance();
     }
-    CHECK(offset_u == 1000.0f && offset_v == 2000.0f && offset_w == 3000.0f);
+    CHECK(calibration.offset_u == 1000.0f && calibration.offset_v == 2000.0f && calibration.offset_w == 3000.0f);
+    CHECK(!foc.feedback.current_valid);
     CHECK(clarke_calls == 0U && sin_calls == 0U && park_calls == 0U);
-    CHECK(Near(monitor_vbus_v, 400.0f * 3.3f * 301.0f / 4096.0f));
+    CHECK(Near(current.vbus, 400.0f * 3.3f * 301.0f / 4096.0f));
 }
 int main(void)
 {
@@ -1066,8 +1070,8 @@ int main(void)
     static const uint16_t changed[4] = {4000U, 3990U, 3980U, 2000U};
     unsigned i;
     for (i = 0U; i < 3U; i++) raw_handles[i].Instance = &raw_adc[i];
-    CurrentMonitor_Init();
-    CHECK(CurrentMonitor_IsReady() == 0U && monitor_sample_sequence == 0U);
+    CurrentFeedback_Init();
+    CHECK(CurrentFeedback_IsReady() == 0U && sample_sequence == 0U);
     CheckMissingDoesNotAdvance();
     Calibrate();
 #if AXIS_COMMAND_BENCH_ENABLE
@@ -1076,28 +1080,41 @@ int main(void)
     CHECK(Iteration(1U, 1U, changed, sample, 0.25f, Value_PI / 2.0f) == 1U);
 #endif
     CheckReadOnce();
-    CHECK(monitor_sample_sequence == 6097U && CurrentMonitor_IsReady() == 1U);
+    CHECK(sample_sequence == 6097U && CurrentFeedback_IsReady() == 1U);
     /* Independent physical values: one ADC code is 0.030517578125 A at the
      * existing board scaling. U diagnostic differs from reconstructed U. */
-    CHECK(Near(monitor_ia_adc_a, -3.0517578125f));
-    CHECK(Near(monitor_ib_a, -0.30517578125f) && Near(monitor_ic_a, 0.6103515625f));
-    CHECK(Near(monitor_ia_a, -0.30517578125f));
-    CHECK(Near(monitor_vbus_v, 800.0f * 3.3f * 301.0f / 4096.0f));
+    CHECK(Near(current.ia_adc, -3.0517578125f));
+    CHECK(Near(current.ib, -0.30517578125f) && Near(current.ic, 0.6103515625f));
+    CHECK(Near(current.ia, -0.30517578125f));
+    CHECK(Near(current.vbus, 800.0f * 3.3f * 301.0f / 4096.0f));
+    CHECK(foc.feedback.current_valid);
+    foc.runtime.mode = FOC_CONTROL_SPEED_CURRENT_LOOP;
+    OpenFOC_Run_20kHz(0U);
+    CHECK(sin_calls == 1U); /* inverse Park reused this same sample angle */
     CHECK(clarke_calls == 1U && sin_calls == 1U && park_calls == 1U);
     CHECK(Near(observed_angle, Value_PI / 2.0f)); /* Tolerate host x87 expression precision. */
-    CHECK(Near(monitor_id_a, monitor_i_beta_a) && Near(monitor_iq_a, -monitor_i_alpha_a));
+    CHECK(Near(foc.feedback.id_a, foc.feedback.beta_a) && Near(foc.feedback.iq_a, -foc.feedback.alpha_a));
     CheckMissingDoesNotAdvance();
     CHECK(Iteration(1U, 1U, sample, sample, Value_PI / 2.0f, 0.0f) == 1U);
     CheckReadOnce(); CHECK(observed_angle == 0.0f && park_calls == 2U);
-    CHECK(Near(monitor_id_a, monitor_i_alpha_a) && Near(monitor_iq_a, monitor_i_beta_a));
-    monitor_sample_sequence = UINT32_MAX;
+    CHECK(Near(foc.feedback.id_a, foc.feedback.alpha_a) && Near(foc.feedback.iq_a, foc.feedback.beta_a));
+    sample_sequence = UINT32_MAX;
     CHECK(Iteration(1U, 1U, sample, sample, 0.4f, 0.7f) == 1U);
-    CHECK(monitor_sample_sequence == 0U); /* Existing != before rule remains wrap-safe. */
+    CHECK(sample_sequence == 0U); /* Wrap does not invalidate a fresh frame. */
+    CHECK(sin_calls == 3U);
+    OpenFOC_Run_20kHz(1U);
+    CHECK(sin_calls == 4U && observed_angle == 0.0f);
+    foc.runtime.mode = FOC_CONTROL_RESOLVER_OPEN_LOOP_TEST;
+    foc.identify.electrical_rpm = 200.0f;
+    CHECK(Iteration(1U, 1U, sample, sample, 0.1f, 0.2f) == 1U);
+    OpenFOC_Run_20kHz(0U);
+    CHECK(sin_calls == 6U && observed_angle == foc.runtime.open_loop_theta_e);
+    CHECK(observed_angle > 0.0f && observed_angle < 0.01f);
     CheckMissingDoesNotAdvance();
 #if AXIS_COMMAND_BENCH_ENABLE
-    printf("PASS: %u Bench early-ADC processing assertions (actual runtime/monitor/GetRaw and math)\n", assertions);
+    printf("PASS: %u Bench early-ADC processing assertions (actual runtime/feedback/GetRaw and math)\n", assertions);
 #else
-    printf("PASS: %u normal late-ADC processing assertions (actual runtime/monitor/GetRaw and math)\n", assertions);
+    printf("PASS: %u normal late-ADC processing assertions (actual runtime/feedback/GetRaw and math)\n", assertions);
 #endif
     return 0;
 }
@@ -1444,19 +1461,19 @@ def check_early_adc_order(source, early_block, process_block):
     # Both targets retain their own command boundary. Bench always feeds
     # NULL to the state machine, even when its protocol test has a permit.
     assert "AxisMachine_BeginCycle(NULL, ready_current, board_fault_mask);" in fast
-    assert "AxisMachine_BeginCycle(command_frame, CurrentMonitor_IsReady(), board_fault_mask);" in fast
+    assert "AxisMachine_BeginCycle(command_frame, CurrentFeedback_IsReady(), board_fault_mask);" in fast
     order = [fast.index(text) for text in (
         "AxisMachine_BeginCycle(", "OpenFOC_SetRotorFeedback(", "AxisMachine_RunSlow();",
-        "/* ADC RAW PROCESS BEGIN", "OpenFOC_SetCurrentFeedback(", "AxisMachine_RunFast();",
+        "/* ADC RAW PROCESS BEGIN", "OpenFOC_SetPhaseCurrent(", "AxisMachine_RunFast();",
         "active_phase = AxisMachine_IsActive();", "AxisCommandPort_FinalPermit(",
         "BoardSafety_SetOutputsEnabled((uint8_t)(allow && active_phase));",
         "AxisStatus_Publish(", "__set_PRIMASK(saved);", "AxisMachine_EndCycle(")]
     assert order == sorted(order)
-    assert fast.count("CurrentSense_HasNewSample()") == 1
-    assert fast.count("CurrentSense_GetRaw(") == 1
-    assert re.search(r"raw_valid = CurrentSense_HasNewSample\(\);\s*if \(raw_valid != 0U\)\s*\{\s*CurrentSense_GetRaw\(", early_block)
-    assert re.search(r"if \(raw_valid != 0U\)\s*CurrentMonitor_ProcessRaw_20kHz\(foc_theta, raw_u, raw_v, raw_w, raw_bus\);", process_block)
-    assert "sample_ok = (uint8_t)(monitor_sample_sequence != before);" in process_block
+    assert fast.count("CurrentSense_HasNewSample()") == fast.count("CurrentSense_GetRaw(") == 2
+    for block in (early_block, process_block):
+        assert re.search(r"sample_ok = CurrentSense_HasNewSample\(\);\s*if \(sample_ok != 0U\)\s*\{\s*CurrentSense_GetRaw\(", block)
+    assert "#if !AXIS_COMMAND_BENCH_ENABLE" in process_block
+    assert "OpenFOC_SetPhaseCurrent(sample_ok ? CurrentFeedback_Process(&raw) : NULL);" in process_block
     return "PASS: source order for Bench early ADC, Axis slow/fast, final permit, output, status and late reset. Not a complete FastISR or physical same-frame timing model.\n"
 
 def main():
@@ -1648,11 +1665,9 @@ def main():
     print(task_order.strip())
 
 
-    monitor_source = (repo / "App/Algorithm/current_monitor.c").read_text(encoding="utf-8")
-    monitor_begin = "/* CURRENT MONITOR PROCESS BEGIN: tested from this production block on the host. */"
-    monitor_end = "/* CURRENT MONITOR PROCESS END */"
-    assert monitor_source.count(monitor_begin) == monitor_source.count(monitor_end) == 1
-    monitor_block = monitor_source.split(monitor_begin, 1)[1].split(monitor_end, 1)[0]
+    for module in ("current_feedback.c", "foc_method.c", "open_foc.c"):
+        log.append(module + " production SHA256: " + hashlib.sha256(
+            (repo / "App/Algorithm" / module).read_bytes()).hexdigest() + "\n")
     early_begin = "/* ADC EARLY READ BEGIN: tested from this production block on the host. */"
     early_end = "/* ADC EARLY READ END */"
     process_begin = "/* ADC RAW PROCESS BEGIN: tested from this production block on the host. */"
@@ -1664,8 +1679,7 @@ def main():
     raw_begin = "void CurrentSense_GetRaw("
     assert adc_source.count(raw_begin) == 1
     raw_block = raw_begin + adc_source.split(raw_begin, 1)[1].split("\n}", 1)[0] + "\n}\n"
-    for name, content in (("current_monitor_process_under_test.h", monitor_block),
-                          ("runtime_adc_early_under_test.h", early_block),
+    for name, content in (("runtime_adc_early_under_test.h", early_block),
                           ("runtime_adc_process_under_test.h", process_block),
                           ("current_raw_read_under_test.h", raw_block)):
         (out / name).write_text(content, encoding="utf-8", newline="\n")
@@ -1681,6 +1695,8 @@ def main():
                          "-DBOARD_POWER_STAGE_MODE=" + str(0 if bench else 1),
                          "-I", str(out), "-I", str(repo / "App/Application"), "-I", str(repo / "App/Algorithm"), "-I", str(repo / "App/Common"), "-I", str(repo / "App/Service"), "-I", str(repo / "App/Board"), "-I", str(repo / "Core/Inc"),
                          str(out / "runtime_adc_early_host.c"),
+                         str(repo / "App/Algorithm/foc_pi.c"), str(repo / "App/Algorithm/foc_identify.c"),
+                         str(repo / "App/Application/axis_command_core.c"),
                          str(repo / "App/Common/Xmath.c"), "-o", str(early_exe)]
         for cmd in (early_command, [str(early_exe)]):
             proc = subprocess.run(cmd, cwd=repo, env=env, text=True, errors="replace",

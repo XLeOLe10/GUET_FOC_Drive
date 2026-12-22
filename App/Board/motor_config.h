@@ -5,6 +5,7 @@
  * actual motor/resolver pair. These constants never grant output permission. */
 #define MOTOR_POLE_PAIRS                   4.0f
 #define RESOLVER_POLE_PAIRS                4.0f
+#define FOC_POLE_PAIR_RATIO                (MOTOR_POLE_PAIRS / RESOLVER_POLE_PAIRS)
 #define MOTOR_ANGLE_DIRECTION              (-1.0f)
 #define MOTOR_SPEED_DIRECTION              (-1.0f)
 #define MOTOR_SWAP_VW                      0U
