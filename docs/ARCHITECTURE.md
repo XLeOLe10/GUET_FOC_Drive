@@ -2,7 +2,7 @@
 
 本页只维护**已经实现的当前架构**；拟议机制留在 spec。入口见 [docs/README.md](README.md)，移植路线见 [003 第7节](specs/003-c-port-architecture.md#7-移植表与顺序)。目标是参考 ODrive 的组织与算法，用 C 实现，不接入其 C++ 对象体系。
 
-当前为 Drive_V1 / a564714 加 [009.04 反馈、控制和调制分离](specs/009-foc-layers.md) 工作区。以下 008 板测属于历史版本。008.15 已在板上捕获相邻 SAMPLE 间隔 1998.79 µs、本次后继 SAMPLE 至软件发布 248.61 µs。008.16 在禁输出 Bench 的后台任务中对同一边沿间隔分段。[008 第 13.12 节](specs/008-can-command-protocol.md#1312-00816-相邻采样间隔分段)
+当前为 Drive_V1 / main / 422aa55 加 [006.04 CubeMX 管理业务任务](specs/006-axis-run-phase.md) 工作区，保留 [009.04 的 FOC 结构](specs/009-foc-layers.md)。以下 008 板测属于历史版本。008.15 已在板上捕获相邻 SAMPLE 间隔 1998.79 µs、本次后继 SAMPLE 至软件发布 248.61 µs。008.16 在禁输出 Bench 的后台任务中对同一边沿间隔分段。[008 第 13.12 节](specs/008-can-command-protocol.md#1312-00816-相邻采样间隔分段)
 
 本工程有两个构建目标：`FOC_T`正常配置（未确认范围，拒绝START/UPDATE）；`FOC_T_CommandBench`以编译宏强制禁功率输出，合成命令只进入同一交接核心，FOC始终停机。测试目标已由CAN接入显式STOP及完整START/UPDATE事务，经app_runtime回调发布到同一命令核心；自动Bench演练不再调度，原源码保留供HOST回归，正常目标无生产者。当前验收与板测证据入口见[008](specs/008-can-command-protocol.md)，命令机制及旧演练见[005](specs/005-command-handoff.md)。
 
@@ -96,17 +96,30 @@ CAN保留两个职责清楚的模块：can_link处理硬件收发与限量服务
 
 008.03共用范围函数继续复用。008.04启动身份业务放app_runtime、查询放原CAN模块；新增固件文件仅CubeMX/HAL所需的7个RNG文件，不按查询拆业务模块。新增一个HOST脚本验证实际启动身份块；沿用008文档/证据入口。008.05在原core/port增加处理回执，008.06在原CAN模块增加硬件时间观察，均扩展既有测试、新文件0。旧008.01/02截图只证明对应历史版本。文件归类不改变运行职责，具体调用/时序仍以下文为准。
 
+## 任务入口与权限
+
+在 [FOC_T.ioc](../FOC_T.ioc) 的 FREERTOS → Tasks and Queues 配置业务任务。CubeMX 生成句柄、属性、创建语句和入口。在 [freertos.c](../Core/Src/freertos.c) 对应的 `USER CODE BEGIN Start…` 中安排等待和调用，将具体业务写在 [app_runtime.c](../App/Application/app_runtime.c) 对应的步骤或其下属模块。不能在用户区添加第二次创建。Idle 和 Timer 由内核管理。
+
+| CubeMX 名称 | 入口与业务步骤 | 唤醒与权限 |
+| --- | --- | --- |
+| appTask | StartAppTask → AppRuntime_TaskStart 一次，再执行 AppRuntime_ResolverStep | 首先启动采样与 TIM1，Bench 同时初始化 CAN 服务。周期采集，不能发布命令 |
+| axisTask | StartAxisTask → AppRuntime_AxisStep | 两版都等启动标志。处理生命周期、功率准备和遥测。普通版预留命令发布身份，当前无实际命令源 |
+| canTask | StartCanTask → AppRuntime_CanStep | 只有 Bench 收到标志并执行 CAN 轮询与命令发布。普通版永久等待，无轮询，若收到意外放行则触发 Fatal |
+
+`MX_FREERTOS_Init` 在调度前检查三个句柄非空、互异，再调用 [AxisCommandPort_BindPublisher](../App/Application/axis_command.c) 一次。私有身份只在启动时写入，持续到复位，运行期不得替换或删除该任务。命令端口不引用生成的任务名，仍用 CMSIS 检查运行状态和当前任务，拒绝中断、未绑定和错误任务。发布者有权提交请求，实际输出仍由 TIM1 和 BoardSafety 复核。
+
 ## 启动与执行上下文
 
 ```mermaid
 flowchart LR
     M[main 初始化] --> BID[RNG启动取数 / 完整发布后固定]
-    BID --> K[创建业务任务 / 启动内核]
+    BID --> K[生成代码创建三个任务 / 绑定发布者 / 启动内核]
     BID -->|只读状态及四字 / 无许可| CAN
     K --> INIT[appTask 启动 ADC / TIM1 和 Bench CAN]
     INIT --> A[appTask 约 1 kHz]
     INIT -->|线程标志| AX[axisTask 管理生命周期]
-    INIT -->|仅 Bench 线程标志| CT[canTask]
+    K --> CT[canTask 等待启动标志]
+    INIT -->|仅 Bench 线程标志| CT
     K --> IDLE[内核空闲任务 / 可被抢占]
     IDLE -->|约1秒一次 按各任务句柄| STK[栈水位 / 次数 / 完成时戳]
     A -->|SAMPLE + 阻塞 SPI1| R[AD2S1210]
@@ -135,7 +148,7 @@ flowchart LR
     AX -->|普通目标 格式化和 TX_IT| U[USART1 IRQ]
     AX -->|Bench 每5ms交接两列速度| IDLE
     IDLE -->|Bench 格式化和 TX_IT| U
-    CT -->|每轮最多1帧| CAN[CAN 查询 / STOP / 预检 / START与UPDATE事务]
+    CT -->|仅 Bench 每轮最多1帧| CAN[CAN 查询 / STOP / 预检 / START与UPDATE事务]
     CAN <-->|FDCAN1 专用Message RAM 无IRQ/DMA| PC[USB-CAN电脑]
     CAN -->|局部完整速度/Iq / 无授权| CHECK[CheckTargets 共用范围检查]
     CHECK -->|预检结果及原参数回显| CAN
@@ -149,10 +162,10 @@ flowchart LR
 1. [启动文件](../MDK-ARM/startup_stm32h750xx.s) `Reset_Handler:237`：`ExitRun0Mode → SystemInit → __main`，C 运行库初始化静态对象后进入 `main`。
 2. [main.c](../Core/Src/main.c) `main`：`MPU_Config → HAL_Init → BoardSafety_InitSafe → SystemClock_Config/PeriphCommonClock_Config`。首次软件撤输出在 HAL 初始化之后，不能证明复位到此时的引脚电平。
 3. `main`依次初始化GPIO、TIM1、ADC1/2/3、SPI1、USART1、FDCAN1、RNG（HSI48/CED），再调用[app_runtime.c](../App/Application/app_runtime.c) `AppRuntime_Init`。恢复功率GPIO低后，`InitBootIdentity`在TIM7 tick运行、调度器/TIM1控制中断尚未启动时一次取数；最多读五字、首字作参考，后四字全部有效才发布私有身份。随后保留原校准ADC、监测/旋变/FOC和命令初始化；RNG/时钟初始化失败进Fatal，身份取数失败则保留FAILED诊断，不授予许可。
-4. main 在内核启动前经 [MX_FREERTOS_Init](../Core/Src/freertos.c) 创建 appTask、axisTask 和仅 Bench 使用的 canTask。逐个检查句柄。内核返回或任务创建失败进入 Fatal。
+4. main 在内核启动前经 [MX_FREERTOS_Init](../Core/Src/freertos.c) 创建全部三个业务任务，按目标绑定唯一命令发布者。创建、绑定失败或内核启动返回均进入 Fatal。
 5. 普通目标的 `StartAppTask → AppRuntime_TaskStart`：启动三组 ADC、启动 CH4、再次撤 MOE，最后启动 TIM1 update IRQ。`CurrentFeedback_Process` 消费 2000 帧等待加 4096 帧零偏标定后，axisTask 才准备六路 PWM/AF 引脚。
 5a. 测试目标：MX_TIM1_Init在USER区域跳过能配置AF的post-init调用，保持六路GPIO低；TaskStart在周期采集前调用CanLink_Init；自动命令演练不再调度，然后直接只置CC4E，再Base_Start_IT，避免HAL启动CH4置MOE；不执行PreparePowerPWM。普通目标保留既有HAL路径。
-5b. appTask 完成 AppRuntime_TaskStart 后用 ReleaseWorkers 发送一次线程标志。两个工作任务先 WaitForStartup，再分别循环执行 AppRuntime_AxisStep 和 AppRuntime_CanStep，每轮结束相对等待 1 tick，迟到不补跑。标志可先发后收，运行期不逐拍通知。AD2S 的 AppRuntime_ResolverStep 仍按原绝对截止时间调度，Bench 保留一次补采后强制等待。三个任务与 TIM1 没有固定相位关系。
+5b. appTask 完成 AppRuntime_TaskStart 后用 ReleaseWorkers 发送一次线程标志。axisTask 与 canTask 先 WaitForStartup，只有获放行的任务执行相应步骤，每轮结束相对等待 1 tick，迟到不补跑。标志可先发后收，运行期不逐拍通知。AD2S 的 AppRuntime_ResolverStep 仍按原绝对截止时间调度，Bench 保留一次补采后强制等待。三个任务与 TIM1 没有固定相位关系。
 6. `AppRuntime_FastISR` 取得反馈有效性后、任何慢环/FOC计算前，经 `AxisCommandPort_BeginCycle` 接收整组命令。最终短临界区调用 `AxisCommandPort_FinalPermit`，复核许可/期限/故障和原PWM准备/标定/反馈条件，才调用 `BoardSafety_SetOutputsEnabled`。`foc.debug.run_request` 是镜像；普通目标配置未确认，因此没有运行许可；测试目标的命令许可不等于功率许可。STOP是撤EN/MOE，不是受控减速。
 
 ## 运行状态逻辑树
@@ -208,12 +221,12 @@ flowchart TD
 | 采样触发 | TIM1 CH4 的 OC4REF 经 TRGO2 上升沿触发 ADC 注入组；CPU 不逐次软件启动 | [tim.c](../Core/Src/tim.c) `MX_TIM1_Init:30`；[adc.c](../Core/Src/adc.c) `MX_ADC1/2/3_Init` |
 | 快速入口 | TIM1 update IRQ → HAL 回调 → FastISR；不调用 FreeRTOS API | [stm32h7xx_it.c](../Core/Src/stm32h7xx_it.c) `TIM1_UP_IRQHandler:168`；`main.c HAL_TIM_PeriodElapsedCallback:254`；`app_runtime.c AppRuntime_FastISR` |
 | 电流 / 母线 | 三个 JEOS 全到才消费，未到立即返回；U=ADC1/JDR1，V=ADC2/JDR1，W=ADC3/JDR1，母线=ADC3/JDR2 | [current_sense.c](../App/Board/current_sense.c) `CurrentSense_HasNewSample / CurrentSense_GetRaw`；`current_feedback.c CurrentFeedback_Process` |
-| 角度 / 速度 | appTask 每 1 tick 尝试 SAMPLE/SPI；TIM1 只拿已发布快照，不做 SPI | [ad2s1210.c](../App/Board/ad2s1210.c) `AD2S1210_Run_1kHz / AD2S1210_GetSnapshot`；`app_runtime.c BackgroundStep` |
+| 角度 / 速度 | appTask 每 1 tick 尝试 SAMPLE/SPI；TIM1 只拿已发布快照，不做 SPI | [ad2s1210.c](../App/Board/ad2s1210.c) `AD2S1210_Run_1kHz / AD2S1210_GetSnapshot`；`app_runtime.c AppRuntime_ResolverStep` |
 | 命令与许可 | Bench 仅 canTask 能发布，普通版仅预留 axisTask 权限；TIM1唯一消费/active/epoch；局部校验、固定PRIMASK发布；默认配置未确认 | [axis_command.c](../App/Application/axis_command.c) `AxisCommandPort_*`；[核心](../App/Application/axis_command_core.c) `Validate/PublishValidated/Tick/Guard` |
 | 历史命令演练 | 原START/UPDATE/STOP自动序列已退出运行调度；源文件保留，HOST独立回归 | `axis_command_bench.c AxisCommandBench_Init/Step`；不再由app_runtime调用 |
 | 控制阶段 | axisTask 批准运行，TIM1 执行已批准的算法，对齐结束同拍运行电流 PI，下一慢拍再运行速度 PI | [axis_state_machine.c](../App/Application/axis_state_machine.c) `AxisMachine_TaskStep/BeginCycle/RunSlow/RunFast/EndCycle` |
 | 安全 / 只读状态 | board_safety 撤输出、锁存；axis_status 只汇报，不拥有启动权或完整 Axis 生命周期 | [board_safety.c](../App/Board/board_safety.c) `BoardSafety_LatchFault:88`；[axis_status.c](../App/Application/axis_status.c) `AxisStatus_Publish:5/LatchFault:12` |
-| 遥测 / 堆监测 | 普通目标 axisTask 约 5 ms 格式化并启动 UART。Bench 的 axisTask 每 5 ms 向单槽交接两列速度，Idle 做格式化并启动发送。USART1 IRQ 搬运字节，堆监测仍属 axisTask | `app_runtime.c SendTelemetry/BackgroundStep/FastISR`；`telemetry_format.c TelemetryFormat_SpeedCsv` |
+| 遥测 / 堆监测 | 普通目标 axisTask 约 5 ms 格式化并启动 UART。Bench 的 axisTask 每 5 ms 向单槽交接两列速度，Idle 做格式化并启动发送。USART1 IRQ 搬运字节，堆监测仍属 axisTask | `app_runtime.c SendTelemetry/AppRuntime_AxisStep/AppRuntime_FastISR`；`telemetry_format.c TelemetryFormat_SpeedCsv` |
 | 栈水位诊断 | 已有Idle任务约1000 ms扫描所有业务任务栈，业务任务和IRQ可抢占；不等待/分配/关调度 | `freertos.c vApplicationIdleHook`；本地`tasks.c uxTaskGetStackHighWaterMark/prvTaskCheckFreeStackSpace` |
 | CAN服务 | 仅Bench由canTask轮询，每轮最多1收/1回包入队；PING、12个只读查询、STOP、预检，以及30–38完整START/UPDATE事务和39结果重读。canTask先ObserveTime，再CanLink_Poll；普通目标不启动CAN服务 | `can_link.c CanLink_Init/Poll/RefreshTransaction/CommitTransaction`；`app_runtime.c SubmitCanCommand/ReadCanReceipt/ReadCanStatus` |
 | CAN时间观察 | appTask 初始化后交 canTask 独占重装 TOCV、读RxTimestamp/TSCV→私有state/reason/age及三项Watch镜像 | 内部PRESC16标称32µs，CONTINUOUS6250计数；不清TOO，失信至复位不恢复；队列8槽进展使模差有界，正常TSW允许。无新帧保留最近年龄观测，未知FFFFFFFF；Watch/查询不授予许可。CCFG=0x444截图符合旁路DIV1；仅该次配置观察，不证明真实计时精度 | `can_link.c CanLink_Init/CheckTime/ReloadServiceTimer/ObserveRxAge`；[008第12节](specs/008-can-command-protocol.md#12-can硬件时间与接收年龄00806已实现2026-11-18) |
@@ -247,7 +260,7 @@ FreeRTOS 自带 Idle 和 Timer 服务任务不是额外业务任务，依据 `ta
 | 硬件期限防复活 | pending/active时间元数据各12 B随命令seq交接；task单写4 B失效seq上限，TIM1只读 | 每轮ObserveTime先于CAN服务，短PRIMASK内检查并锁过期seq，不改Core/输出；TIM1独立检查硬件TOO和期限。task运行而TIM1停住由失效上限覆盖；task长停由TOO覆盖，硬件时钟停摆不在保证内 | `axis_command.c ObserveTime/TimedLeaseValid`；`can_link.c CanLink_LeaseValid` |
 | STOP保留结果 | canTask独占last_stop_request_id/last_stop_ticket两个uint32，静态RAM | 同号不执行、小号拒绝、前单pending时新号BUSY；成功才覆盖，TX失败保留；仅本次启动、无回绕、无其它生产者；不需volatile/IRQ同步 | `can_link.c HandleStop`；[008第8节](specs/008-can-command-protocol.md) |
 | 两列速度遥测 | TIM1 产生速度对，axisTask 取样；普通目标直接提交 UART，Bench 经单槽交给 Idle。发送缓冲 96 B | 复制速度对时短时屏蔽中断。Bench 槽占用则丢新样本并将旧槽标为过期，提交前复核年龄和槽状态。UART 忙、过期或错误计丢帧，USART1 IRQ 搬运 | `app_runtime.c SendTelemetry/FastISR`；`telemetry_format.c TelemetryFormat_SpeedCsv` |
-| app_stack_min_free_bytes / probe_count / last_tick_ms | Idle Hook唯一写入 → 调试观察；32位静态标量，appTask不消费 | 用显式句柄同步更新 axis_stack_min_free_bytes 和 Bench 的 can_stack_min_free_bytes；words转bytes，保留历史最小值，完成后计时；UINT32_MAX/count=0为未测。三项不是原子快照，不进入控制许可 | `freertos.c vApplicationIdleHook`；`app_runtime.c`定义与`app_runtime.h`说明 |
+| app_stack_min_free_bytes / probe_count / last_tick_ms | Idle Hook唯一写入 → 调试观察；32位静态标量，appTask不消费 | 用显式句柄同步更新 axis_stack_min_free_bytes 和两版的 can_stack_min_free_bytes；words转bytes，保留历史最小值，完成后计时；UINT32_MAX/count=0为未测。三项不是原子快照，不进入控制许可 | `freertos.c vApplicationIdleHook`；`app_runtime.c`定义与`app_runtime.h`说明 |
 | current_sense_fault_trace（Bench） | TIM1驱动保存真实首缺JEOS→runtime原运行故障关断后冻结44 B→Watch | 只读观察，不参与控制；short-circuit后未读ADC未知；检查时间与失败后的DIR/CNT不原子、不是硬件采样帧；captured最后发布，复位前不改 | current_sense.c HasNewSample/RecordMissingCheck/CaptureFault；app_runtime.c FastISR |
 | app_ready_loss_trace（Bench） | TIM1首次真实NOT_READY撤销 → Watch只读48 B记录 | 同拍输入、epoch变化且前拍有许可才记录，captured最后发布；task_phase 仅标记旋变采集段 1 或其他 0，计数只作观察；复位前不重写，不授予许可 | app_runtime.c CaptureReadyLoss/FastISR/ResolverStep；app_runtime.h |
 | axis_status_word / 板级故障 | TIM1正常发布、故障入口置位 → 调试读取；32位观察量 | TIM1用 AxisMachine_IsAligning 判断对齐，仍在最终输出后发布并保留FAULT；观察不授予许可，与其它Watch非原子帧 | `AppRuntime_FastISR`；`AxisStatus_Publish/LatchFault`；`BoardSafety_LatchFault` |
@@ -310,7 +323,7 @@ FreeRTOS 自带 Idle 和 Timer 服务任务不是额外业务任务，依据 `ta
 | TIM1 | 输入时钟 200 MHz，PSC=1、ARR=2499、中心对齐、RCR=1；推算 49.98 μs / 约 20.008 kHz；代码算法保留 50 μs 常量 | `tim.c MX_TIM1_Init:46–50`；`app_runtime.c AppRuntime_Init`；真实频率/相位待测 |
 | HAL / RTOS 时基 | HAL TIM7，RTOS SysTick 1000 Hz；两者起点不同，时间戳不可混算 | `stm32h7xx_hal_timebase_tim.c HAL_InitTick:41`；`FreeRTOSConfig.h configTICK_RATE_HZ`；`main.c HAL_TIM_PeriodElapsedCallback` |
 | IRQ | 抢占 TIM1=0、TIM7=4、USART1=5、SysTick/PendSV=15，子优先级均 0；RTOS 系统调用门槛 5，TIM1/TIM7 禁调用 RTOS API | `FOC_T.ioc NVIC.*`；`FreeRTOSConfig.h configLIBRARY_MAX_SYSCALL_INTERRUPT_PRIORITY` |
-| RTOS | CMSIS_V2，appTask AboveNormal 4096 B，axisTask Normal 3072 B，Bench 另有 canTask BelowNormal 4096 B；heap_4，16384 B，溢出检查2、malloc hook及Idle Hook开 | `FOC_T.ioc FREERTOS.*`；`freertos.c appTask_attributes:54`；`FreeRTOSConfig.h` |
+| RTOS | CMSIS_V2，appTask AboveNormal 4096 B，axisTask Normal 3072 B，canTask BelowNormal 4096 B（普通版只等待）；heap_4，16384 B，溢出检查2、malloc hook及Idle Hook开 | `FOC_T.ioc FREERTOS.*`；`freertos.c MX_FREERTOS_Init`；`FreeRTOSConfig.h` |
 | ADC | TIM1 TRGO2 上升沿注入；U ADC1 rank1 CH16，V ADC2 rank1 CH19，W ADC3 rank1 CH10，母线 ADC3 rank2 CH1 | `adc.c MX_ADC1/2/3_Init:98–111/161–174/224–246`；禁止沿用 ADC1/JDR2 读 W 的旧假设 |
 | AD2S SPI / GPIO | SPI1 Mode 1、8 bit、250 kHz，PB3/4/5；SAMPLE PB8、A1 PB9、A0 PE0、WR PE1；控制/采样来自 appTask | `spi.c MX_SPI1_Init:32/HAL_SPI_MspInit:74`；`main.h:62–69`；`ad2s1210.c` |
 | FDCAN1 | HSE25 MHz，500 kbit/s，PD0 RX/PD1 TX AF9，FIFO0=8、TX FIFO=32、8B，644 B专用RAM；无IRQ/DMA | `fdcan.c MX_FDCAN1_Init/HAL_FDCAN_MspInit`；`can_link.c`只Bench Start/轮询 |
@@ -319,18 +332,18 @@ FreeRTOS 自带 Idle 和 Timer 服务任务不是额外业务任务，依据 `ta
 
 ## 构建与内存
 
-009.04 两目标的 TIM1_UP_IRQHandler 静态调用深度为 264 / 288 B。appTask 为 216 / 264 B，axisTask 为 184 / 120 B，Bench 的 canTask 为 396 B。静态调用图不计未解析的回调、中断嵌套和上下文保存。按 heap_4 的 8 B 对齐、每栈及 TCB 各 8 B 头、TCB 92 B、末端 8 B 估算，仅扣业务任务后堆约余 8984 / 4776 B。实际水位查看 app_heap_min_free_bytes 和各任务的栈余量。
+006.04 普通版 / Bench 的 TIM1_UP_IRQHandler 静态调用深度为 264 / 288 B。appTask 为 216 / 264 B，axisTask 为 184 / 120 B，canTask 为 120 / 396 B。静态调用图不计未解析的回调、中断嵌套和上下文保存。按 heap_4 的 8 B 对齐、每栈及 TCB 各 8 B 头、TCB 92 B、末端 8 B 估算，结合两版 ucHeap 的首尾对齐，仅扣业务任务后堆约余 4768 / 4776 B。普通版新增 CAN 任务本身占用 4208 B。实际水位查看 app_heap_min_free_bytes 和各任务的栈余量。
 
 | 项目 | 当前事实与依据 |
 | --- | --- |
-| 工具链 / 语言 | ARMCC 5.06 update 7 build 960，C99 + GNU 扩展；每个目标工程67个`.c`、1个`.s`、0 C++；不从扩展名或 AC6 遗留选项推断语言标准 |
+| 工具链 / 语言 | ARMCC 5.06 update 7 build 960，C99 + GNU 扩展；每个目标工程69个`.c`、1个`.s`、0 C++；不从扩展名或 AC6 遗留选项推断语言标准 |
 | ABI / 优化 | 实际对象参数 `--cpu Cortex-M7.fp.dp --c99 --gnu -O0 --debug --split_sections`；VFP 硬浮点参数 ABI，MicroLIB；依据 uvprojx、对象属性与 003 记录 |
-| Flash | `0x08000000`、128 KiB，仅一个128 KiB擦除扇区；当前普通/测试目标map的实际ROM为60756/69848 B（59.33/68.21 KiB）。不能在程序尾部安排独立擦除参数区；器件头文件`stm32h750xx.h FLASH_SECTOR_TOTAL/SIZE`与RM0433一致 |
-| RAM | DTCM `0x20000000`、128 KiB，当前两个目标使用0 B；AXI SRAM `0x24000000`、512 KiB，普通/测试目标RW+ZI为25784/26376 B，已含静态ucHeap及MSP；依据两目标实际sct/map |
-| RTOS heap / 业务任务 | `ucHeap`仍为16384 B，实际地址见[009.04 两目标 map](validation/009-foc-layers.txt)；普通版和 Bench 的业务栈合计分别为 7168 和 11264 B，运行时连同 TCB 从此堆分配，不能再计一次静态 RAM |
-| 中断栈 / 内核任务 | MSP仍4096 B，实际地址见[009.04 两目标 map](validation/009-foc-layers.txt)；Idle/Timer 静态栈 512/1024 B、TCB 各 92 B；启动 C 库堆配置 512 B 但已被链接剔除 |
+| Flash | `0x08000000`、128 KiB，仅一个128 KiB擦除扇区；当前普通/测试目标map的实际ROM为60964/69928 B（59.54/68.29 KiB）。不能在程序尾部安排独立擦除参数区；器件头文件`stm32h750xx.h FLASH_SECTOR_TOTAL/SIZE`与RM0433一致 |
+| RAM | DTCM `0x20000000`、128 KiB，当前两个目标使用0 B；AXI SRAM `0x24000000`、512 KiB，普通/测试目标RW+ZI为25800/26376 B，已含静态ucHeap及MSP；依据两目标实际sct/map |
+| RTOS heap / 业务任务 | `ucHeap`仍为16384 B，实际地址见[006.04 两目标 map](validation/006-axis-run-phase-20261110.txt)；普通版和 Bench 的业务栈各合计 11264 B，运行时连同 TCB 从此堆分配，不能再计一次静态 RAM |
+| 中断栈 / 内核任务 | MSP仍4096 B，实际地址见[006.04 两目标 map](validation/006-axis-run-phase-20261110.txt)；Idle/Timer 静态栈 512/1024 B、TCB 各 92 B；启动 C 库堆配置 512 B 但已被链接剔除 |
 
-项目依据 [FOC_T.uvprojx](../MDK-ARM/FOC_T.uvprojx) `uAC6=0/useUlib/uC99/uGnu`；scatter 由 uVision 生成（`useFile=0`），实际 `.lnp` 引用 `MDK-ARM/FOC_T/FOC_T.sct`。本轮指纹与 map 见 [009.04 构建记录](validation/009-foc-layers.txt)，历史资源见[008构建记录](validation/008-can-query-20261116.txt)，005原map摘录留作历史；可复现全量/增量及独立策略检查命令见 [003 第4节](specs/003-c-port-architecture.md#4-构建语言标准与内存审查快照2026-11-06)。静态容量足够不等于最坏运行栈已经安全。
+项目依据 [FOC_T.uvprojx](../MDK-ARM/FOC_T.uvprojx) `uAC6=0/useUlib/uC99/uGnu`；scatter 由 uVision 生成（`useFile=0`），实际 `.lnp` 引用 `MDK-ARM/FOC_T/FOC_T.sct`。本轮指纹与 map 见 [006.04 构建记录](validation/006-axis-run-phase-20261110.txt)，历史资源见[008构建记录](validation/008-can-query-20261116.txt)，005原map摘录留作历史；可复现全量/增量及独立策略检查命令见 [003 第4节](specs/003-c-port-architecture.md#4-构建语言标准与内存审查快照2026-11-06)。静态容量足够不等于最坏运行栈已经安全。
 
 008.03在2026-11-17存储审查时的旧map摘录见[003原始记录](validation/003-architecture-build.txt)；历史 008.17 资源及指纹见[008 验证记录](validation/008-can-query-20261116.txt)。用户已确认新板仍为STM32H750并增加W25Q32JV（32 Mbit＝4 MiB）和保护相关运放；这是新板硬件信息，不是现有固件能力。当前IOC未配置QSPI，工程没有外Flash存储/启动实现，链接仍全部使用内部Flash/AXI RAM。新板分区、启动与掉电方案统一见[003第10节](specs/003-c-port-architecture.md#10-新板存储与程序执行规划2026-11-17拟议未实施)，尚未实施/板测；新增运放也不等于硬件关断路径已通过。
 

@@ -22,10 +22,8 @@ static unsigned app_task_token;
 static void *appTaskHandle;
 static uint32_t axis_stack_min_free_bytes = UINT32_MAX;
 static void *axisTaskHandle;
-#if AXIS_COMMAND_BENCH_ENABLE
 static uint32_t can_stack_min_free_bytes = UINT32_MAX;
 static void *canTaskHandle;
-#endif
 static uint32_t mock_tick;
 static uint32_t mock_scan_elapsed;
 static UBaseType_t mock_free_words;
@@ -42,9 +40,7 @@ static UBaseType_t uxTaskGetStackHighWaterMark(TaskHandle_t task)
 {
     CHECK(task != NULL);
     if (task == axisTaskHandle) return 100U;
-#if AXIS_COMMAND_BENCH_ENABLE
     if (task == canTaskHandle) return 200U;
-#endif
     CHECK(task == (TaskHandle_t)&app_task_token);
     ++scan_calls;
     /* Advance elapsed time as if the low-priority scan had been preempted. */
@@ -296,14 +292,10 @@ int main(void)
     /* Keep a conservative historic minimum even if a later scan looks larger. */
     CHECK(axis_stack_min_free_bytes == UINT32_MAX);
     axisTaskHandle = &axis_stack_min_free_bytes;
-#if AXIS_COMMAND_BENCH_ENABLE
     canTaskHandle = &can_stack_min_free_bytes;
-#endif
     expect_scan(2000U, 0U, 800U, 2800U);
     CHECK(axis_stack_min_free_bytes == 400U);
-#if AXIS_COMMAND_BENCH_ENABLE
     CHECK(can_stack_min_free_bytes == 800U);
-#endif
     expect_scan(3000U, 0U, 600U, 2400U);
 #if AXIS_COMMAND_BENCH_ENABLE
     app_stack_probe_enabled = 0U;

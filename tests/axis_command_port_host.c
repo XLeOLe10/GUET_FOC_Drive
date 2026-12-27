@@ -18,12 +18,7 @@ HostDwt host_dwt;
 volatile uint32_t board_fault_mask;
 volatile uint8_t board_output_enabled;
 static int app_token, wrong_token;
-#if AXIS_COMMAND_BENCH_ENABLE
-#define publisherTaskHandle canTaskHandle
-#else
-#define publisherTaskHandle axisTaskHandle
-#endif
-osThreadId_t publisherTaskHandle = &app_token;
+static osThreadId_t const publisherTaskHandle = &app_token;
 static osThreadId_t current_thread;
 static osKernelState_t kernel_state;
 static uint32_t host_mask, host_ipsr, host_now;
@@ -887,8 +882,36 @@ static void TestTimedMetadataLifecycle(void)
 }
 #endif
 
+/* Model the pre-scheduler handoff once per boot in both build profiles. */
+static void TestPublisherBinding(void)
+{
+    AxisCommandSnapshot snapshot;
+    Reset();
+    CHECK(AxisCommandPort_GetSnapshot(&snapshot) == AXIS_CMD_INVALID);
+    CHECK(AxisCommandPort_BindPublisher(publisherTaskHandle) == 0U);
+    kernel_state = osKernelInactive;
+    CHECK(AxisCommandPort_BindPublisher(publisherTaskHandle) == 0U);
+    kernel_state = osKernelReady;
+    CHECK(AxisCommandPort_BindPublisher(NULL) == 0U);
+    host_ipsr = 25U;
+    CHECK(AxisCommandPort_BindPublisher(publisherTaskHandle) == 0U);
+    host_ipsr = 0U;
+    CHECK(AxisCommandPort_BindPublisher(publisherTaskHandle) == 1U);
+    CHECK(AxisCommandPort_BindPublisher(&wrong_token) == 0U);
+    CHECK(AxisCommandPort_BindPublisher(publisherTaskHandle) == 0U);
+    CHECK(AxisCommandPort_GetSnapshot(&snapshot) == AXIS_CMD_INVALID);
+    kernel_state = osKernelRunning;
+    CHECK(AxisCommandPort_BindPublisher(&wrong_token) == 0U);
+    current_thread = &wrong_token;
+    CHECK(AxisCommandPort_GetSnapshot(&snapshot) == AXIS_CMD_INVALID);
+    current_thread = publisherTaskHandle;
+    CHECK(AxisCommandPort_GetSnapshot(&snapshot) == AXIS_CMD_OK);
+    CHECK(snapshot.permit == 0U && snapshot.active_valid == 0U);
+}
+
 int main(void)
 {
+    TestPublisherBinding();
     TestContextsAndMask();
     TestTimedContextAndProfile();
     TestReceiptContextsAndMask();

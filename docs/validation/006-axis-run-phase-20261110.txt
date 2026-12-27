@@ -474,3 +474,93 @@ TaskStep every 20 ticks and on each synthetic start. Map executing state to idle
 Compared phase, speed and Iq references, theta, PI integrals and outputs, logical duties, CCR1/2/3. No physical timing model.
 -msse2 -mfpmath=sse -O0/-O2 PASS SHA256 3344b6443e7404c699889ee673b3df31a7b5d5aeed000f6dfc3bcb91ed44bfb7
 default x87 -O0/-O2 PASS SHA256 7bec7b95284fea088471230ebd1ac1de79b8f43059f86d33861f566bd56d2f67
+
+006.04 | CubeMX task ownership | baseline 422aa55319e9989002930a87b882c63e35a36039 + working tree
+Local Keil XML edits present before work (uvoptx renumbering, uvprojx nBranchProt) retained in both input copies.
+Source PASS. One FOC_T.ioc: appTask 32/1024, axisTask 24/768, canTask 16/1024 (priority/stack words).
+No extra task creation in Core/App. Three generated entries and osThreadNew sites, publisher bound once before osKernelStart.
+CubeMX 6.16.0 / FW_H7 V1.12.1: config load <copy>/FOC_T.ioc, project generate <copy>, exit. No generation over working tree.
+First trial normalized functionlistsort by adding existing MX_RNG_Init after FDCAN. Final isolated round trip build/006-04-mx returned OK.
+Compared 216 inputs (Core/App/Drivers/Middlewares/MDK-ARM/IOC/.mxproject). MDK build copy byte-identical.
+Regenerated copy identical except uvprojx/uvoptx. Normalized XML matches ignoring whitespace, empty leaves and schema attribute namespace.
+Both source lists, target names, defines, includes and optimization profiles retained. Import log contains optional VP_RIF, ADC1/3, RCC and INCLUDE_xTaskDelayUntil field diagnostics and unrelated package catalog errors. No generated ADC, clock, TIM or RNG source delta.
+HOST PASS. Test runners under tests/ with simulated OS/CPU, GCC 4.5.3 (legacy Cygwin FAST_CWD warnings).
+run-command-host.ps1: core 612, FOC 710. run_command_bench_host.py: sequencer 139, actual port 97/649, safety 102, 9 compile profiles.
+run_runtime_boot_host.py --output-dir build/006-04-host: generated init and tasks normal 175, Bench 811. Includes null/duplicate handles, failed bind/release, indefinite normal wait and unexpected wake. ADC normal/Bench 71269 each.
+run_idle_hook_host.py: hooks 157/162, telemetry 36/68. run-can-host.ps1: protocol 135945. run-can-service-host.ps1: 216 scenarios.
+run_telemetry_format_host.py default legacy Core/Src path missing. Retried with --source App/Service/telemetry_format.c --include App/Service: 9886809 assertions, 200005 comparisons PASS.
+Compile-only PASS. ARMCC --cpu Cortex-M7.fp.dp --c99 --gnu -IApp/Board -IApp/Application -c tests/{rtos_policy_compile_checks,axis_status_compile_checks}.c (85 + 27 checks per target).
+Keil ARMCC 5.06u7 build 960. UV4 -r MDK-ARM/FOC_T.uvprojx -t <target> -j0 under build/006-04-mdk.
+Then UV4 -b in regenerated build/006-04-mx with prior object directories seeded. Verify actual compilation counts and compare HEX below.
+TIM1_UP_IRQHandler direct edges in linker [Calls] lists do not reach RTOS object files. Indirect edges not proven by this check.
+16 KiB heap_4. Dynamic stack payload 11264 B + three 8 B stack headers and three 104 B TCB allocations. Subtract 8 B tail and alignment loss (8/0 B). Idle/Timer TCBs and stacks static. Stack depths exclude unknown callbacks, exception nesting and context.
+Hardware NOT_RUN. No flash, power or debug operation. Actual startup, minimum free heap and stacks, sensor gaps, output behavior, latency and full-load timing unknown.
+SHA256 working inputs:
+c905a820f9204168638033f1339e548dc2b457a334e537f2f17f296c7a023a97  FOC_T.ioc
+398e36775269bcdd2c026ff0c9c4e91f479b9e56b6b58c14f9909b1d7f00c0f4  Core/Src/freertos.c
+3f4e2f9b46df77f2b042d1d9319712eb17eaf62ca6116c87c5f6d941d04d7f89  App/Application/axis_command.c
+648dea0b1ff065da2b928ca8ef265f26bd2bb65cf1898b3cc76bf1db942e8f5d  App/Application/axis_command.h
+ad780d9018ad69ceac73e547d32dc7fb5049b65ed3f38dee3926833371c16eba  tests/axis_command_port_host.c
+02cf0bcaa2316fb91efae02782a0d3274f9bae65dc4d84b5a5a70781727c0933  tests/port_stubs/cmsis_os.h
+b34466a20237064eb24ceaa1e34e29d7ee1e9b014a44e4ed9de0dccc74e11839  tests/test_idle_hook_host.c
+2518b20174bcbe45770034720dedddc9fc62f5989ff693456b0e6e1b0d2fada9  tests/run_runtime_boot_host.py
+57eda57f53ebcaf3ed49918c7e71e50646c0e9a8503e994eb44e662736c8afe2  MDK-ARM/FOC_T.uvprojx
+a87a40d2f40c93e51c534cccfb5d231909951b045f31b0fc539fe4b6c3d812c5  MDK-ARM/FOC_T.uvoptx
+
+FOC_T
+006-04-mdk compiled 69 C, 1 ASM. Program Size: Code=59864 RO-data=996 RW-data=744 ZI-data=25056 0 errors, 0 warnings.
+006-04-mx compiled 69 C, 1 ASM. Program Size: Code=59864 RO-data=996 RW-data=744 ZI-data=25056 0 errors, 0 warnings.
+Keil direct IRQ reachability: 95 symbols, no RTOS call. StartCanTask calls only WaitForStartup and BoardSafety_Fatal. No CanLink_Poll or AppRuntime_CanStep.
+Estimated post-thread heap bytes: 4768
+Idle_TCB 0x24000e0c Data 92 cmsis_os2.o(.bss)
+Idle_Stack 0x24000e68 Data 512 cmsis_os2.o(.bss)
+Timer_TCB 0x24001068 Data 92 cmsis_os2.o(.bss)
+Timer_Stack 0x240010c4 Data 1024 cmsis_os2.o(.bss)
+ucHeap 0x240014c4 Data 16384 heap_4.o(.bss)
+STACK 0x240054c8 Section 4096 startup_stm32h750xx.o(STACK)
+__initial_sp 0x240064c8 Data 0 startup_stm32h750xx.o(STACK)
+Load Region LR_IROM1 (Base: 0x08000000, Size: 0x0000f0a4, Max: 0x00020000, ABSOLUTE, COMPRESSED[0x0000ee24])
+Execution Region ER_IROM1 (Exec base: 0x08000000, Load base: 0x08000000, Size: 0x0000edbc, Max: 0x00020000, ABSOLUTE)
+Execution Region RW_IRAM1 (Exec base: 0x20000000, Load base: 0x0800edbc, Size: 0x00000000, Max: 0x00020000, ABSOLUTE)
+Execution Region RW_IRAM2 (Exec base: 0x24000000, Load base: 0x0800edbc, Size: 0x000064c8, Max: 0x00080000, ABSOLUTE, COMPRESSED[0x00000068])
+Total RW Size (RW Data + ZI Data) 25800 ( 25.20kB)
+Total ROM Size (Code + RO Data + RW Data) 60964 ( 59.54kB)
+StartAppTask max static depth 216 B
+StartAxisTask max static depth 184 B
+StartCanTask max static depth 120 B
+TIM1_UP_IRQHandler max static depth 264 B
+AppRuntime_FastISR max static depth 232 B
+prvIdleTask max static depth 104 B
+prvTimerTask max static depth 280 B
+c35b3c5c7c84ba03787c54d7ab6555586b2767bdff602e8e71c98d718824bdc9  FOC_T.hex (identical after regeneration)
+4a9a0ac5719498c80dc179f50a80985119208afb074354e59a4e368fbd06dfe2  FOC_T.axf
+efa43bf475f8dcc6983cf3f8911cb7c500334f09107d7dc0ec43a6798f631ae5  FOC_T.map
+
+FOC_T_CommandBench
+006-04-mdk compiled 69 C, 1 ASM. Program Size: Code=68784 RO-data=1020 RW-data=968 ZI-data=25408 0 errors, 0 warnings.
+006-04-mx compiled 69 C, 0 ASM. Program Size: Code=68784 RO-data=1020 RW-data=968 ZI-data=25408 0 errors, 0 warnings.
+Keil direct IRQ reachability: 104 symbols, no RTOS call. StartCanTask -> AppRuntime_CanStep -> CanLink_Poll.
+Estimated post-thread heap bytes: 4776
+Idle_TCB 0x24001050 Data 92 cmsis_os2.o(.bss)
+Idle_Stack 0x240010ac Data 512 cmsis_os2.o(.bss)
+Timer_TCB 0x240012ac Data 92 cmsis_os2.o(.bss)
+Timer_Stack 0x24001308 Data 1024 cmsis_os2.o(.bss)
+ucHeap 0x24001708 Data 16384 heap_4.o(.bss)
+STACK 0x24005708 Section 4096 startup_stm32h750xx.o(STACK)
+__initial_sp 0x24006708 Data 0 startup_stm32h750xx.o(STACK)
+Load Region LR_IROM1 (Base: 0x08000000, Size: 0x00011474, Max: 0x00020000, ABSOLUTE, COMPRESSED[0x00011128])
+Execution Region ER_IROM1 (Exec base: 0x08000000, Load base: 0x08000000, Size: 0x000110ac, Max: 0x00020000, ABSOLUTE)
+Execution Region RW_IRAM1 (Exec base: 0x20000000, Load base: 0x080110ac, Size: 0x00000000, Max: 0x00020000, ABSOLUTE)
+Execution Region RW_IRAM2 (Exec base: 0x24000000, Load base: 0x080110ac, Size: 0x00006708, Max: 0x00080000, ABSOLUTE, COMPRESSED[0x0000007c])
+Total RW Size (RW Data + ZI Data) 26376 ( 25.76kB)
+Total ROM Size (Code + RO Data + RW Data) 69928 ( 68.29kB)
+StartAppTask max static depth 264 B
+StartAxisTask max static depth 120 B
+StartCanTask max static depth 396 B
+TIM1_UP_IRQHandler max static depth 288 B
+AppRuntime_FastISR max static depth 256 B
+prvIdleTask max static depth 176 B
+prvTimerTask max static depth 280 B
+341ae54f473cfb9dcf4faa31d60de8d8cf93798ae764758d1cec2fe1a5a82c37  FOC_T_CommandBench.hex (identical after regeneration)
+d494bb93dc6f2a203fa854813ed7d3fa8e14733bf01127e02ce530747991d5a8  FOC_T_CommandBench.axf
+e347b500badebd517fde295e737e8c9864a97f7ad34c8b8c3efbde4fe15a7ff4  FOC_T_CommandBench.map

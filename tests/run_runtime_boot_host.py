@@ -612,13 +612,46 @@ def check_adc_runtime_order(repo, source):
     return "PASS: source-order checks: ADC feedback isolated from JDR; capture follows original fault/disarm. Full IRQ execution and physical disable timing are NOT modeled.\n"
 
 
+def check_cube_tasks(repo, source):
+    ioc = (repo / "FOC_T.ioc").read_text(encoding="utf-8")
+    rows = re.findall(r"^FREERTOS\.Tasks\d+=(.+)$", ioc, re.M)
+    tasks = [tuple(row.split(",")) for group in rows for row in group.split(";")]
+    assert [row[:4] for row in tasks] == [
+        ("appTask", "32", "1024", "StartAppTask"),
+        ("axisTask", "24", "768", "StartAxisTask"),
+        ("canTask", "16", "1024", "StartCanTask"),
+    ], "Unexpected CubeMX task list, priorities, stack words or entry points"
+    user = re.compile(r"/\* USER CODE BEGIN (\w+) \*/(.*?)/\* USER CODE END \1 \*/", re.S)
+    blocks = dict(user.findall(source))
+    generated = user.sub("", source)
+    assert '#include "axis_command.h"' in blocks["Includes"]
+    assert "AxisCommandPort_BindPublisher(" in blocks["RTOS_THREADS"]
+    assert "AxisCommandPort_BindPublisher(" not in generated
+    create = re.compile(r"\b(?:osThreadNew|osThreadCreate|xTaskCreate\w*)\s*\(")
+    assert len(create.findall(source)) == len(create.findall(generated)) == len(tasks)
+    for name, _, _, entry, *options in tasks:
+        assert options == ["Default", "NULL", "Dynamic", "NULL", "NULL"]
+        assert f"osThreadId_t {name}Handle;" in generated
+        assert f"const osThreadAttr_t {name}_attributes =" in generated
+        assert f"{name}Handle = osThreadNew({entry}, NULL, &{name}_attributes);" in generated
+        assert re.search(r"void " + entry + r"\(void \*argument\)\s*\{\s*\}", generated)
+        assert "AppRuntime_" in blocks[entry]
+    for root in (repo / "Core", repo / "App"):
+        for path in root.rglob("*.[ch]"):
+            if path != repo / "Core/Src/freertos.c":
+                assert not create.search(path.read_text(encoding="utf-8", errors="replace")), path
+
+
 TASK_WAIT_HARNESS = r"""
 #include <stdio.h>
 #include <stdlib.h>
 #include <setjmp.h>
+#include <string.h>
 #include "cmsis_os2.h"
 #include "app_policy.h"
 #include "board_safety.h"
+#include "axis_command.h"
+#include "runtime_task_declarations.h"
 
 /* Model only the external clock/OS. The scheduling algorithm is extracted
  * unchanged below, including the actual application policy constants. */
@@ -635,10 +668,7 @@ static struct { uint32_t CYCCNT; } task_dwt;
 volatile uint32_t app_task_last_cycles, app_task_max_cycles;
 static void AppRuntime_TaskStart(void) { task_start_calls++; }
 static unsigned axis_calls, can_calls, released, worker, waited;
-static osThreadId_t axisTaskHandle = &axis_calls;
-#if AXIS_COMMAND_BENCH_ENABLE
-static osThreadId_t canTaskHandle = &can_calls;
-#endif
+static unsigned fail_release, simulate_block;
 static void AppRuntime_ResolverStep(void)
 {
     if (background_calls == 3U) longjmp(task_jump, 1);
@@ -690,12 +720,39 @@ void BoardSafety_Fatal(uint32_t reason)
     longjmp(fatal_jump, 1);
 }
 
+static unsigned created, bound;
+static int tokens[3];
+static osThreadId_t handles[3];
+static osKernelState_t kernel;
+static uint32_t bind_ok;
+osKernelState_t osKernelGetState(void) { return kernel; }
+osThreadId_t osThreadNew(osThreadFunc_t entry, void *arg, const osThreadAttr_t *attr)
+{
+    static const osThreadFunc_t entries[] = {StartAppTask, StartAxisTask, StartCanTask};
+    static const char *names[] = {"appTask", "axisTask", "canTask"};
+    static const unsigned sizes[] = {4096U, 3072U, 4096U};
+    static const osPriority_t priorities[] = {osPriorityAboveNormal, osPriorityNormal, osPriorityBelowNormal};
+    CHECK(kernel == osKernelReady && created < 3U && !bound);
+    CHECK(entry == entries[created] && arg == NULL && attr != NULL);
+    CHECK(strcmp(attr->name, names[created]) == 0 && attr->priority == priorities[created]);
+    CHECK(attr->stack_size == sizes[created] && !attr->stack_mem && !attr->cb_mem);
+    return handles[created++];
+}
+uint32_t AxisCommandPort_BindPublisher(void *task)
+{
+    CHECK(created == 3U && bound == 0U && kernel == osKernelReady);
+    CHECK(task == handles[AXIS_COMMAND_BENCH_ENABLE ? 2 : 1]);
+    bound++;
+    return bind_ok;
+}
+
 #if AXIS_COMMAND_BENCH_ENABLE
 #include "runtime_task_wait_under_test.h"
 #endif
 uint32_t osThreadFlagsSet(osThreadId_t id, uint32_t flags)
 {
     CHECK(task_start_calls == 1U && flags == 1U);
+    if (fail_release && id == handles[fail_release - 1U]) return osFlagsErrorResource;
     if (id == axisTaskHandle) released |= 1U;
 #if AXIS_COMMAND_BENCH_ENABLE
     else if (id == canTaskHandle) released |= 2U;
@@ -707,6 +764,10 @@ uint32_t osThreadFlagsWait(uint32_t flags, uint32_t options, uint32_t timeout)
 {
     CHECK(flags == 1U && options == osFlagsWaitAny && timeout == osWaitForever);
     waited++;
+    if (simulate_block) {
+        CHECK(worker == 2U && !(released & worker));
+        longjmp(task_jump, 1); /* Stop at an indefinite wait without advancing time. */
+    }
     return (released & worker) ? flags : osFlagsErrorResource;
 }
 static void AppRuntime_AxisStep(void)
@@ -723,6 +784,48 @@ static void AppRuntime_CanStep(void)
 #endif
 #include "runtime_workers_under_test.h"
 #include "runtime_start_task_under_test.h"
+
+static void CheckCreate(uint32_t expected_fault)
+{
+    created = bound = fatal_reason = fatal_calls = 0U;
+    expect_fatal = expected_fault != 0U;
+    if (setjmp(fatal_jump) == 0) MX_FREERTOS_Init();
+    CHECK(fatal_reason == expected_fault && fatal_calls == expect_fatal);
+    CHECK(created == (kernel == osKernelReady ? 3U : 0U));
+    CHECK(bound == (expected_fault == 0U || bind_ok == 0U));
+    CHECK(!task_start_calls && !released);
+}
+static void CheckCubeStartup(void)
+{
+    unsigned i, j;
+    bind_ok = 1U;
+    kernel = osKernelInactive;
+    CheckCreate(BOARD_FAULT_KERNEL);
+    kernel = osKernelReady;
+    for (i = 0; i < 3; i++) handles[i] = &tokens[i];
+    for (i = 0; i < 3; i++) {
+        handles[i] = NULL;
+        CheckCreate(BOARD_FAULT_TASK_CREATE);
+        for (j = 0; j < i; j++) {
+            handles[i] = handles[j]; /* Every possible handle collision. */
+            CheckCreate(BOARD_FAULT_TASK_CREATE);
+        }
+        handles[i] = &tokens[i];
+    }
+    bind_ok = 0U;
+    CheckCreate(BOARD_FAULT_TASK_CREATE);
+    bind_ok = 1U;
+    CheckCreate(0U);
+    CHECK(appTaskHandle == handles[0] && axisTaskHandle == handles[1] && canTaskHandle == handles[2]);
+    kernel = osKernelRunning;
+    for (fail_release = 2U; fail_release <= (AXIS_COMMAND_BENCH_ENABLE ? 3U : 2U); fail_release++) {
+        expect_fatal = 1U;
+        task_start_calls = 1U;
+        if (setjmp(fatal_jump) == 0) { ReleaseWorkers(); CHECK(0); }
+        CHECK(fatal_reason == BOARD_FAULT_SCHEDULER);
+    }
+    fail_release = task_start_calls = released = 0U;
+}
 
 static void Reset(uint32_t now, uint32_t due, uint32_t used)
 {
@@ -869,6 +972,7 @@ int main(void)
     Reset(100U, 101U, 1U); delay_error = osErrorParameter; ExpectFatal();
     CHECK(until_calls == 0U && delay_calls == 1U);
 #endif
+    CheckCubeStartup();
     Reset(0U, 0U, 0U);
     worker = 1U;
     expect_fatal = 1U;
@@ -880,17 +984,26 @@ int main(void)
     waited = 0U;
     if (setjmp(task_jump) == 0) StartAxisTask(NULL);
     CHECK(axis_calls == 3U && can_calls == 0U && delay_calls == 2U && tick == 2U);
-#if AXIS_COMMAND_BENCH_ENABLE
     Reset(0U, 0U, 0U);
     worker = 2U;
     waited = 0U;
+#if AXIS_COMMAND_BENCH_ENABLE
     if (setjmp(task_jump) == 0) StartCanTask(NULL);
     CHECK(can_calls == 3U && delay_calls == 2U && tick == 2U);
+#else
+    simulate_block = 1U;
+    if (setjmp(task_jump) == 0) { StartCanTask(NULL); CHECK(0); }
+    CHECK(waited == 1U && !can_calls && !delay_calls && !until_calls);
+    simulate_block = 0U;
+    released |= 2U; /* An accidental wake must fail closed. */
+    expect_fatal = 1U;
+    if (setjmp(fatal_jump) == 0) { StartCanTask(NULL); CHECK(0); }
+    CHECK(fatal_reason == BOARD_FAULT_SCHEDULER && !can_calls && !delay_calls && !until_calls);
 #endif
 #if AXIS_COMMAND_BENCH_ENABLE
-    printf("PASS: %u bounded task startup, release and wait assertions (actual helper and StartAppTask)\n", assertions);
+    printf("PASS: %u Bench task creation, startup, release and wait assertions (generated init and entries)\n", assertions);
 #else
-    printf("PASS: %u normal task startup, release and wait assertions (actual StartAppTask branch)\n", assertions);
+    printf("PASS: %u normal task creation, startup, release and wait assertions (generated init and entries)\n", assertions);
 #endif
     return 0;
 }
@@ -1613,6 +1726,10 @@ def main():
 
 
     task_source = (repo / "Core/Src/freertos.c").read_text(encoding="utf-8")
+    check_cube_tasks(repo, task_source)
+    declarations = task_source.split("/* USER CODE END Variables */", 1)[1].split("/* Hook prototypes */", 1)[0]
+    (out / "runtime_task_declarations.h").write_text(declarations, encoding="utf-8", newline="\n")
+    log += ["CubeMX declarations SHA256: " + hashlib.sha256(declarations.encode()).hexdigest() + "\n"]
     worker_body = task_source.split("/* USER CODE BEGIN Application */", 1)[1].split("/* APP TASK WAIT BEGIN:", 1)[0]
     worker_body = worker_body.rsplit("#if AXIS_COMMAND_BENCH_ENABLE", 1)[0]
     flag = next(line for line in task_source.splitlines() if line.startswith("#define WORKER_READY "))
@@ -1622,7 +1739,7 @@ def main():
     task_end = "/* APP TASK WAIT END */"
     assert task_source.count(task_begin) == task_source.count(task_end) == 1
     task_block = task_source.split(task_begin, 1)[1].split(task_end, 1)[0]
-    task_entry = "void StartAppTask(void *argument)\n{"
+    task_entry = "void MX_FREERTOS_Init(void) {"
     assert task_source.count(task_entry) == 1
     task_entry_block = task_entry + task_source.split(task_entry, 1)[1].split("/* Private application code", 1)[0]
     (out / "runtime_start_task_under_test.h").write_text(task_entry_block, encoding="utf-8", newline="\n")
@@ -1635,7 +1752,7 @@ def main():
                     "-I", str(repo / "Middlewares/Third_Party/FreeRTOS/Source/CMSIS_RTOS_V2"),
                     str(out / "runtime_task_wait_host.c"), "-o", str(task_exe)]
     log += ["Task-wait production block SHA256: " + hashlib.sha256(task_block.encode()).hexdigest() + "\n"]
-    log += ["StartAppTask production block SHA256: " + hashlib.sha256(task_entry_block.encode()).hexdigest() + "\n"]
+    log += ["CubeMX init and task entries SHA256: " + hashlib.sha256(task_entry_block.encode()).hexdigest() + "\n"]
     for cmd in (task_command, [str(task_exe)]):
         proc = subprocess.run(cmd, cwd=repo, env=env, text=True, errors="replace",
                               stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
@@ -1659,7 +1776,7 @@ def main():
         if proc.returncode:
             raise RuntimeError(proc.stdout)
         print(proc.stdout.strip())
-    task_order = "PASS: extracted Bench scheduling helper; external clock/OS blocking are modeled, not real RTOS timing or proof that every Until-OK physically blocks.\n"
+    task_order = "PASS: CubeMX task ownership, creation, publisher selection, worker release and ordinary CAN parking. External clock/OS blocking are modeled, not real RTOS timing or proof that every Until-OK physically blocks.\n"
     log += [task_order]
     (out/"runtime-host.txt").write_text("".join(log), encoding="utf-8", newline="\n")
     print(task_order.strip())

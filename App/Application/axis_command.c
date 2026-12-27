@@ -64,13 +64,9 @@ static void GuardTimedCommands(void)
     }
 }
 #endif
-#if AXIS_COMMAND_BENCH_ENABLE
-extern osThreadId_t canTaskHandle;
-#define PUBLISHER_TASK canTaskHandle
-#else
-extern osThreadId_t axisTaskHandle;
-#define PUBLISHER_TASK axisTaskHandle
-#endif
+
+/* Written before scheduling. No task is deleted or replaced during runtime. */
+static osThreadId_t publisher_task;
 
 volatile uint32_t axis_command_configured;
 volatile uint32_t axis_command_epoch;
@@ -83,11 +79,21 @@ volatile uint32_t axis_command_stop_applied;
 volatile uint32_t axis_command_control_seq;
 volatile uint32_t axis_command_critical_max_cycles;
 
+uint32_t AxisCommandPort_BindPublisher(void *task)
+{
+    if ((__get_IPSR() != 0U) || (osKernelGetState() != osKernelReady) ||
+        (task == NULL) || (publisher_task != NULL)) return 0U;
+    publisher_task = task;
+    return 1U;
+}
+
+/* Command port calls only. No arguments, writes or peripheral access.
+ * Reject unbound, ISR, non-running and wrong-thread calls before handoff. */
 static uint32_t IsPublisher(void)
 {
     if (__get_IPSR() != 0U) return 0U;
     if (osKernelGetState() != osKernelRunning) return 0U;
-    return (uint32_t)((PUBLISHER_TASK != NULL) && (osThreadGetId() == PUBLISHER_TASK));
+    return (uint32_t)((publisher_task != NULL) && (osThreadGetId() == publisher_task));
 }
 
 static void Unlock(uint32_t saved, uint32_t started)

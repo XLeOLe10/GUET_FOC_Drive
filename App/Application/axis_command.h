@@ -2,7 +2,7 @@
 #define AXIS_COMMAND_H
 #include "axis_command_core.h"
 
-/* Init before scheduling. Submit/Stop only from the publisher (Bench canTask, otherwise axisTask), with a stable local
+/* Init before scheduling. Submit/Stop only from the bound publisher, with a stable local
  * request stamped at ingress using HAL_GetTick and the then-current epoch.
  * No protocol RX or automatic producer is installed by this module. */
 typedef struct {
@@ -27,6 +27,12 @@ uint32_t AxisCommandPort_GetSnapshot(AxisCommandSnapshot *snapshot);
  * Future CAN must cache a result before submitting the next ordinary request. */
 uint32_t AxisCommandPort_GetReceipt(AxisCommandReceipt *receipt);
 void AxisCommandPort_Init(void);
+/* MX_FREERTOS_Init only, after task creation and before scheduler start.
+ * task is a non-null, stable CMSIS thread ID (opaque, valid until reset).
+ * Writes the private publisher ID once, without touching hardware or granting
+ * run permission. Returns 1 on success, 0 on invalid context/input or rebind.
+ * Caller must abort startup on failure. Command resets never rebind a task. */
+uint32_t AxisCommandPort_BindPublisher(void *task);
 /* publisher only; read-only config/range check using the same immutable limits.
  * Does NOT check current fault/ready/epoch/time, publish, or renew permission.
  * Wrong task/ISR/kernel context returns AXIS_CMD_INVALID_CONTEXT. */
