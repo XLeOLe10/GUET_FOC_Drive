@@ -283,11 +283,3 @@ void AxisCommand_Tick(AxisCommandCore *c, uint32_t now,
     c->pending_ready = 0U;
     Report(c, seq, result);
 }
-
-float AxisCommand_ClampIq(float value, float limit)
-{
-    if (!Finite(value) || !Finite(limit) || (limit < 0.0f)) return 0.0f;
-    if (value > limit) return limit;
-    if (value < -limit) return -limit;
-    return value;
-}

@@ -96,6 +96,5 @@ void AxisCommand_Revoke(AxisCommandCore *c, uint32_t reason);
 uint32_t AxisCommand_Guard(AxisCommandCore *c, uint32_t now, uint32_t fault);
 uint32_t AxisCommand_Permitted(const AxisCommandCore *c,
                               uint32_t now, uint32_t fault);
-float AxisCommand_ClampIq(float value, float limit);
 
 #endif

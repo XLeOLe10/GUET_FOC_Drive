@@ -90,7 +90,7 @@ const FOC_PhaseDuty *AxisMachine_Disarm(uint8_t calibrated, uint32_t faults)
     progress.alignment_ticks = 0U;
     progress.calibrated = calibrated;
     if (faults != 0U) progress.fault_latched = 1U;
-    OpenFOC_MirrorAxis(0U, 0U);
+    OpenFOC_MirrorControl(0U, 0U);
     return duty;
 }
 
@@ -114,16 +114,20 @@ const FOC_PhaseDuty *AxisMachine_BeginCycle(const AxisCommandFrame *frame, uint8
     }
     if (axis.approved_epoch != frame->run_epoch) return duty;
 
-    /* Consume the live validated frame, never an old task-side copy. */
-    OpenFOC_ApplyCommand(frame);
+    /* Only control data crosses this boundary, after the live epoch check. */
+    const FOC_Command command = {
+        .speed_rpm = frame->speed_target_rpm,
+        .iq_limit_a = frame->iq_limit_a
+    };
+    OpenFOC_ApplyCommand(&command);
     executing = 1U;
-    OpenFOC_MirrorAxis(1U, AxisMachine_IsAligning());
+    OpenFOC_MirrorControl(1U, AxisMachine_IsAligning());
     return duty;
 }
 
 void AxisMachine_RunSlow(void)
 {
-    OpenFOC_MirrorAxis(executing, AxisMachine_IsAligning());
+    OpenFOC_MirrorControl(executing, AxisMachine_IsAligning());
     if (executing == 0U)
     {
         if (progress.fault_latched == 0U) OpenFOC_ResetMotion();
@@ -137,7 +141,7 @@ void AxisMachine_RunSlow(void)
         if (progress.alignment_ticks == axis.align_until)
         {
             OpenFOC_FinishAlignment();
-            OpenFOC_MirrorAxis(1U, 0U);
+            OpenFOC_MirrorControl(1U, 0U);
         }
         /* Current PI can run this tick. Speed PI waits until the next. */
         return;

@@ -502,21 +502,17 @@ static void TestIq(void)
 {
     AxisCommandCore c;
     AxisCommandFrame f;
-    float iq = 2.0f, pi = -1.5f, integrator = 1.25f;
-    CASE("limit decrease on non-slow-loop tick; invalid clamp inputs");
+    CASE("publish a lower Iq limit without waiting for the speed loop");
     AxisCommand_Init(&c, &fixture); Start(&c, 100U);
     f = Frame(c.run_epoch, AXIS_CMD_UPDATE, 101U); f.iq_limit_a = 0.125f;
     Publish(&c, &f, 101U); AxisCommand_Tick(&c, 101U, 0U, 1U);
     CHECK((c.control_seq % 20U) != 0U);
-    iq = AxisCommand_ClampIq(iq, c.active.iq_limit_a);
-    pi = AxisCommand_ClampIq(pi, c.active.iq_limit_a);
-    integrator = AxisCommand_ClampIq(integrator, c.active.iq_limit_a);
-    CHECK(iq == 0.125f && pi == -0.125f && integrator == 0.125f);
-    CHECK(AxisCommand_ClampIq(2.0f, 0.0f) == 0.0f);
-    CHECK(AxisCommand_ClampIq(0.1f, -1.0f) == 0.0f);
-    CHECK(AxisCommand_ClampIq(FloatBits(0x7f800000UL), 1.0f) == 0.0f);
-    CHECK(AxisCommand_ClampIq(FloatBits(0x7fc00000UL), 1.0f) == 0.0f);
-    CHECK(AxisCommand_ClampIq(1.0f, FloatBits(0x7fc00000UL)) == 0.0f);
+    CHECK(c.active_valid && c.active.iq_limit_a == 0.125f);
+    CHECK(c.active.speed_target_rpm == f.speed_target_rpm);
+    CHECK(AxisCommand_ValidateTargets(&fixture, 0.0f, 0.0f) == AXIS_CMD_OK);
+    CHECK(AxisCommand_ValidateTargets(&fixture, 0.0f, -1.0f) == AXIS_CMD_INVALID);
+    CHECK(AxisCommand_ValidateTargets(&fixture, 0.0f, FloatBits(0x7f800000UL)) == AXIS_CMD_INVALID);
+    CHECK(AxisCommand_ValidateTargets(&fixture, 0.0f, FloatBits(0x7fc00000UL)) == AXIS_CMD_INVALID);
 }
 
 int main(void)

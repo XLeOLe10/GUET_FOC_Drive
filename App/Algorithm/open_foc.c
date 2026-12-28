@@ -3,6 +3,7 @@
 #include "foc_method.h"
 #include "foc_identify.h"
 #include "motor_config.h"
+#include <float.h>
 #include <stddef.h>
 
 /* One motor. No writable handle escapes to the RTOS tasks. */
@@ -36,7 +37,7 @@ const FOC_PhaseDuty *OpenFOC_Init(void)
     foc.runtime.theta_e = 0.0f;
     foc.runtime.open_loop_theta_e = 0.0f;
     foc.runtime.mode = FOC_CONTROL_CURRENT_LOOP;
-    OpenFOC_MirrorAxis(0U, 0U);
+    OpenFOC_MirrorControl(0U, 0U);
     OpenFOC_ApplyCommand(NULL);
     OpenFOC_ResetMotion();
     FOC_ResetPolePairEstimator(&foc);
@@ -61,24 +62,23 @@ const FOC_PhaseDuty *OpenFOC_Stop(void)
     return OpenFOC_NeutralDuty();
 }
 
-void OpenFOC_MirrorAxis(uint8_t running, uint8_t aligning)
+void OpenFOC_MirrorControl(uint8_t running, uint8_t aligning)
 {
     foc.debug.run_request = running;
     foc.debug.aligning = aligning;
     foc.debug.speed_step = 0;
 }
 
-void OpenFOC_ApplyCommand(const AxisCommandFrame *frame)
+void OpenFOC_ApplyCommand(const FOC_Command *command)
 {
-    if (frame == NULL)
+    if (command == NULL)
     {
         foc.command.speed_rpm = 0.0f;
         foc.command.iq_limit_a = 0.0f;
     }
     else
     {
-        foc.command.speed_rpm = frame->speed_target_rpm;
-        foc.command.iq_limit_a = frame->iq_limit_a;
+        foc.command = *command;
         foc.runtime.mode = FOC_CONTROL_SPEED_CURRENT_LOOP;
     }
     foc.debug.mode_request = FOC_CONTROL_SPEED_CURRENT_LOOP;
@@ -125,14 +125,26 @@ void OpenFOC_Ramp_1ms(void)
     FOC_RunSpeedLoop(&foc);
 }
 
+/* EnforceCommandLimit only, TIM1. Signed current and magnitude in A.
+ * Return the bounded value, or zero for a negative limit or nonfinite
+ * operand. Pure calculation, no state, synchronization or hardware. */
+static float ClampIq(float value, float limit)
+{
+    if (!(limit >= 0.0f && limit <= FLT_MAX &&
+          value >= -FLT_MAX && value <= FLT_MAX)) return 0.0f;
+    if (value > limit) return limit;
+    if (value < -limit) return -limit;
+    return value;
+}
+
 void OpenFOC_EnforceCommandLimit(void)
 {
     /* Called each fast cycle AFTER the optional slow PI, BEFORE current PI.
      * This clamps requested Iq, not measured phase current or alignment Id. */
     float limit = foc.command.iq_limit_a;
-    foc.reference.iq_a = AxisCommand_ClampIq(foc.reference.iq_a, limit);
-    foc.control.speed.output = AxisCommand_ClampIq(foc.control.speed.output, limit);
-    foc.control.speed.integral = AxisCommand_ClampIq(foc.control.speed.integral, limit);
+    foc.reference.iq_a = ClampIq(foc.reference.iq_a, limit);
+    foc.control.speed.output = ClampIq(foc.control.speed.output, limit);
+    foc.control.speed.integral = ClampIq(foc.control.speed.integral, limit);
 }
 
 const FOC_PhaseDuty *OpenFOC_NeutralDuty(void)

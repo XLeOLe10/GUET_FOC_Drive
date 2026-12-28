@@ -627,6 +627,7 @@ def check_board_boundaries(repo, source):
         r"(?:TIM\d+|GPIO[A-K]|ADC\d+|FDCAN\d+|SPI\d+|USART\d+|RCC|RNG)\s*->)")
     upper = {p.name for layer in ("Application", "Service", "Algorithm")
              for p in (app / layer).rglob("*.h")}
+    application_headers = {p.name for p in (app / "Application").rglob("*.h")}
     for path in app.rglob("*.[ch]"):
         code = comments.sub("", path.read_text(encoding="utf-8", errors="replace"))
         includes = set(re.findall(r'^\s*#\s*include\s*[<"](?:[^">]*/)?([^">/]+)[">]', code, re.M))
@@ -635,6 +636,7 @@ def check_board_boundaries(repo, source):
             continue
         assert not peripheral.search(code), path
         if path.is_relative_to(app / "Algorithm"):
+            assert not includes & application_headers, (path, includes & application_headers)
             assert not includes & {"board_pwm.h", "board_safety.h", "board_io.h", "board_can.h"}, path
         if path != app / "Application/app_runtime.c":
             assert not re.search(r"\b(?:BoardPWM_\w+|BoardSafety_SetOutputsEnabled)\s*\(", code), path
@@ -1849,13 +1851,15 @@ def main():
     (out / "runtime_adc_early_host.c").write_text(ADC_EARLY_HARNESS, encoding="utf-8", newline="\n")
     for bench in (1, 0):
         early_exe = out / ("runtime_adc_early_bench.exe" if bench else "runtime_adc_late_normal.exe")
+        # Link the actual calculation path with only Algorithm, Common and
+        # the board's configuration/data headers. No command module or HAL.
         early_command = [args.compiler, "-std=c99", "-O2", "-Wall", "-Wextra", "-Werror", "-pedantic",
                          "-DAXIS_COMMAND_BENCH_ENABLE=" + str(bench),
                          "-DBOARD_POWER_STAGE_MODE=" + str(0 if bench else 1),
-                         "-I", str(out), "-I", str(repo / "App/Application"), "-I", str(repo / "App/Algorithm"), "-I", str(repo / "App/Common"), "-I", str(repo / "App/Service"), "-I", str(repo / "App/Board"), "-I", str(repo / "Core/Inc"),
+                         "-I", str(out), "-I", str(repo / "App/Algorithm"),
+                         "-I", str(repo / "App/Common"), "-I", str(repo / "App/Board"),
                          str(out / "runtime_adc_early_host.c"),
                          str(repo / "App/Algorithm/foc_pi.c"), str(repo / "App/Algorithm/foc_identify.c"),
-                         str(repo / "App/Application/axis_command_core.c"),
                          str(repo / "App/Common/Xmath.c"), "-o", str(early_exe)]
         for cmd in (early_command, [str(early_exe)]):
             proc = subprocess.run(cmd, cwd=repo, env=env, text=True, errors="replace",

@@ -29,6 +29,8 @@ AxisState AxisMachine_State(void);
 /* TIM1 only. frame is the validated frame borrowed for this tick or NULL.
  * calibrated and permit are booleans. Any bit in faults latches failure.
  * Missing calibration/command or revoked permission cancels the run.
+ * BeginCycle passes only approved speed [rpm] and Iq magnitude [A] to
+ * FOC, copied within the call. No frame metadata or pointer is retained.
  * The board and the command port retain their independent vetoes. */
 const FOC_PhaseDuty *AxisMachine_BeginCycle(const AxisCommandFrame *frame, uint8_t calibrated,
                                             uint32_t faults);

@@ -239,6 +239,66 @@ static void stop_start_without_slow_tick(void)
     CHECK(foc.debug.speed_target_rpm == -20.0f);
 }
 
+/* Exercise the actual private controller through its public data boundary.
+ * Bad values below are injected only to test the last-resort limiter. */
+static void control_inputs_and_limits(void)
+{
+    static const uint32_t invalid[] = {0x7f800000UL, 0xff800000UL, 0x7fc00000UL};
+    union { uint32_t bits; float value; } bad;
+    unsigned i;
+    FOC_Command cmd = { -17.0f, 0.125f };
+    AxisCommandFrame request = frame(-12.5f, 0.5f);
+    CommitDuty(AxisMachine_Init());
+    CommitDuty(AxisMachine_BeginCycle(&request, 1U, 0U));
+    CHECK(foc.command.speed_rpm == 0.0f && foc.command.iq_limit_a == 0.0f);
+    AxisMachine_TaskStep();
+    request.opcode = AXIS_CMD_UPDATE;
+    request.command_seq++;
+    request.speed_target_rpm = -25.0f;
+    request.iq_limit_a = 0.25f;
+    CommitDuty(AxisMachine_BeginCycle(&request, 1U, 0U));
+    CHECK(AxisMachine_IsAligning());
+    CHECK(foc.command.speed_rpm == -25.0f && foc.command.iq_limit_a == 0.25f);
+    CommitDuty(AxisMachine_Disarm(1U, 0U));
+    CHECK(foc.command.speed_rpm == 0.0f && foc.command.iq_limit_a == 0.0f);
+
+    OpenFOC_ApplyCommand(&cmd);
+    cmd.speed_rpm = 0.0f;
+    cmd.iq_limit_a = 0.0f;
+    CHECK(foc.command.speed_rpm == -17.0f && foc.command.iq_limit_a == 0.125f);
+    foc.reference.iq_a = 2.0f;
+    foc.control.speed.output = -1.5f;
+    foc.control.speed.integral = 1.25f;
+    OpenFOC_EnforceCommandLimit();
+    CHECK(foc.reference.iq_a == 0.125f && foc.control.speed.output == -0.125f);
+    CHECK(foc.control.speed.integral == 0.125f);
+    for (i = 0; i < sizeof(invalid)/sizeof(invalid[0]); i++) {
+        bad.bits = invalid[i];
+        foc.command.iq_limit_a = 1.0f;
+        foc.reference.iq_a = bad.value;
+        foc.control.speed.output = bad.value;
+        foc.control.speed.integral = bad.value;
+        OpenFOC_EnforceCommandLimit();
+        CHECK(foc.reference.iq_a == 0.0f && foc.control.speed.output == 0.0f);
+        CHECK(foc.control.speed.integral == 0.0f);
+        foc.command.iq_limit_a = bad.value;
+        foc.reference.iq_a = 1.0f;
+        foc.control.speed.output = -1.0f;
+        foc.control.speed.integral = 0.125f;
+        OpenFOC_EnforceCommandLimit();
+        CHECK(foc.reference.iq_a == 0.0f && foc.control.speed.output == 0.0f);
+        CHECK(foc.control.speed.integral == 0.0f);
+    }
+    foc.command.iq_limit_a = -1.0f;
+    foc.reference.iq_a = 0.1f;
+    OpenFOC_EnforceCommandLimit();
+    CHECK(foc.reference.iq_a == 0.0f);
+    OpenFOC_ApplyCommand(NULL);
+    foc.reference.iq_a = 2.0f;
+    OpenFOC_EnforceCommandLimit();
+    CHECK(foc.reference.iq_a == 0.0f);
+}
+
 static void limit_drop_without_slow_tick(void)
 {
     AxisCommandFrame a = frame(10.0f, 2.0f);
@@ -706,6 +766,7 @@ int main(void)
     legacy_writes_without_command();
     legacy_writes_do_not_override_active();
     stop_start_without_slow_tick();
+    control_inputs_and_limits();
     limit_drop_without_slow_tick();
     run_phase_idle_and_mirror();
     run_phase_alignment_boundaries();

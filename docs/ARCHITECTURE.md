@@ -2,7 +2,7 @@
 
 本页只维护**已经实现的当前架构**；拟议机制留在 spec。入口见 [docs/README.md](README.md)，移植路线见 [003 第7节](specs/003-c-port-architecture.md#7-移植表与顺序)。目标是参考 ODrive 的组织与算法，用 C 实现，不接入其 C++ 对象体系。
 
-当前为 Drive_V1 / main / b591974 加 [009.05 HAL 与 Board 的硬件权限](specs/009-foc-layers.md) 工作区，沿用 [006.04 CubeMX 管理业务任务](specs/006-axis-run-phase.md)。以下 008 板测属于历史版本。008.15 已在板上捕获相邻 SAMPLE 间隔 1998.79 µs、本次后继 SAMPLE 至软件发布 248.61 µs。008.16 在禁输出 Bench 的后台任务中对同一边沿间隔分段。[008 第 13.12 节](specs/008-can-command-protocol.md#1312-00816-相邻采样间隔分段)
+当前为 Drive_V1 / main，以 4315e91 为基线完成 [009.06 Axis 与 FOC 的命令边界](specs/009-foc-layers.md)，沿用 [006.04 CubeMX 管理业务任务](specs/006-axis-run-phase.md)。以下 008 板测属于历史版本。008.15 已在板上捕获相邻 SAMPLE 间隔 1998.79 µs、本次后继 SAMPLE 至软件发布 248.61 µs。008.16 在禁输出 Bench 的后台任务中对同一边沿间隔分段。[008 第 13.12 节](specs/008-can-command-protocol.md#1312-00816-相邻采样间隔分段)
 
 本工程有两个构建目标：`FOC_T`正常配置（未确认范围，拒绝START/UPDATE）；`FOC_T_CommandBench`以编译宏强制禁功率输出，合成命令只进入同一交接核心，FOC始终停机。测试目标已由CAN接入显式STOP及完整START/UPDATE事务，经app_runtime回调发布到同一命令核心；自动Bench演练不再调度，原源码保留供HOST回归，正常目标无生产者。当前验收与板测证据入口见[008](specs/008-can-command-protocol.md)，命令机制及旧演练见[005](specs/005-command-handoff.md)。
 
@@ -34,7 +34,7 @@
 | --- | --- | --- |
 | 启动与调度 | [main.c](../Core/Src/main.c)、[freertos.c](../Core/Src/freertos.c)、[app_runtime.c](../App/Application/app_runtime.c)、[app_policy.h](../App/Application/app_policy.h)、[FreeRTOSConfig.h](../Core/Inc/FreeRTOSConfig.h) | 启动、任务节拍、实时/后台调用、运行门禁组合 |
 | 通用数学 | [Xmath.h](../App/Common/Xmath.h)、[Xmath.c](../App/Common/Xmath.c) | 数学常量、限幅、角度归一化、正余弦多项式、Clarke 和 Park 正逆变换等，独立于 HAL 和 RTOS |
-| 控制命令、状态与算法 | [axis_command.c](../App/Application/axis_command.c)、[axis_command_core.c](../App/Application/axis_command_core.c)、[axis_status.c](../App/Application/axis_status.c) | 命令交接/同步、纯C许可规则、状态观察；状态观察不授予许可 |
+| 控制命令与状态观察 | [axis_command.c](../App/Application/axis_command.c)、[axis_command_core.c](../App/Application/axis_command_core.c)、[axis_status.c](../App/Application/axis_status.c) | 命令交接/同步、纯C许可规则、状态观察；状态观察不授予许可 |
 | Axis 运行状态机 | [axis_state_machine.c](../App/Application/axis_state_machine.c)、[接口](../App/Application/axis_state_machine.h) | 唯一管理运行阶段、对齐计时和快慢环调度，遵守命令许可与板级保护 |
 | FOC 配置和类型 | [foc_config.h](../App/Algorithm/foc_config.h)、[foc_types.h](../App/Algorithm/foc_types.h) | 默认增益、限幅和控制周期，FOC_Handle 及其成员类型 |
 | FOC 与 PI | [open_foc.c](../App/Algorithm/open_foc.c)、[foc_method.c](../App/Algorithm/foc_method.c)、[foc_pi.c](../App/Algorithm/foc_pi.c) | 调用入口和单轴实例、反馈变换和控制计算、独立 PI 更新 |
@@ -51,7 +51,7 @@
 
 ### FOC 数据归属
 
-开机初始化后，TIM1 独占 [open_foc.c](../App/Algorithm/open_foc.c) 中的私有实例 `static FOC_Handle foc`。后台任务通过命令槽和旋变快照交接。`AxisMachine_BeginCycle` 复核有效帧、校准与故障，并核对 axisTask 批准的运行代次，再由 `OpenFOC_ApplyCommand` 写入目标与限值。Watch 不能授予运行许可，也不能保证跨任务读取一致。
+开机初始化后，TIM1 独占 [open_foc.c](../App/Algorithm/open_foc.c) 中的私有实例 `static FOC_Handle foc`。后台任务通过命令槽和旋变快照交接。`AxisMachine_BeginCycle` 复核有效帧、校准与故障，并核对 axisTask 批准的运行代次，把当拍的速度给定（rpm）和 Iq 幅值上限（A）组成 `FOC_Command`。`OpenFOC_ApplyCommand` 当场复制，NULL 清零目标和上限。命令编号、期限、操作码和批准逻辑留在 Application。`OpenFOC_MirrorControl` 只更新运行与对齐的 Watch 镜像，无授权权力。
 
 `foc.control.d`、`foc.control.q` 和 `foc.control.speed` 各自保存 `kp`、`ki`、`integral` 和 `output`。复位清积分与输出，保留增益。电流环输出归一化电压，速度环输出以安培为单位的 Iq 给定。
 
@@ -76,9 +76,9 @@
 | 启动与停机 | `OpenFOC_Init`、`OpenFOC_Stop` | 共用 `OpenFOC_ResetMotion` 清除斜坡、给定和三组 PI 状态，再返回 50% 占空比交给 Runtime。STOP 当拍复位，不等慢环 |
 | 每拍接收 | `OpenFOC_ApplyCommand`、`OpenFOC_SetRotorFeedback` | 安装目标、限值和反馈。新 START 经任务批准、TIM1 复核后进入预定位，UPDATE 保留进度 |
 | 慢环入口 | `AxisMachine_RunSlow` → `OpenFOC_BeginAlignment` | 首次慢拍初始化运行模式。待机时只复位运动状态，不写 CCR |
-| 预定位慢拍 | `OpenFOC_StepAlignment` → `OpenFOC_FinishAlignment` | Axis 计满 1200 次时按配置校准零偏，以反馈转速作为斜坡起点，然后返回 |
+| 预定位慢拍 | `OpenFOC_StepAlignment` → `OpenFOC_FinishAlignment` | Axis 计满 1200 次时按配置校准电角偏置，以反馈转速作为斜坡起点，然后返回 |
 | 闭环慢拍 | `OpenFOC_Ramp_1ms` → `FOC_RunSpeedLoop` | `FOC_RampSpeed` 更新速度给定，速度 PI 算出 Iq 给定 |
-| 电流 PI 前 | `OpenFOC_SetPhaseCurrent` → `FOC_TransformCurrent`，随后 `OpenFOC_EnforceCommandLimit` | 新相电流经 Clarke 和 Park 得到 Id/Iq。每拍限制 Iq 给定、速度 PI 输出和积分 |
+| 电流 PI 前 | `OpenFOC_SetPhaseCurrent` → `FOC_TransformCurrent`，随后 `OpenFOC_EnforceCommandLimit` | 新相电流经 Clarke 和 Park 得到 Id/Iq。每拍由算法内部 `ClampIq` 限制 Iq 给定、速度 PI 输出和积分。负上限或非有限数值按零处理 |
 | 快环入口 | `AxisMachine_RunFast` → `OpenFOC_Run_20kHz` → `FOC_CalculateDuty` | 预定位由 `FOC_AlignmentVoltage` 给定固定方向电压，闭环由 `FOC_RunCurrentLoop` 计算 D/Q 电压。无命令或电流无效时返回 50% 占空比 |
 | 调制与输出 | `ipark` → `SVPWM` → Axis 返回 → `CommitDuty` → `BoardPWM_WriteDuty` | 逆 Park 和三相居中调制后记录逻辑占空比，再按相序映射、限幅并写 CCR。EN/MOE 仍由原安全逻辑控制 |
 
@@ -194,7 +194,7 @@ flowchart TD
 
 1. TIM1 经 AxisCommandPort_BeginCycle 校验后调用 AxisMachine_BeginCycle。未就绪的 START 当场拒绝。有效 START 记下 run_epoch，等待期间输出关闭。axisTask 在 AppRuntime_AxisStep 中保存 PRIMASK，屏蔽中断，只调用 AxisMachine_TaskStep 完成固定大小的读写与判断，记录临界区耗时后恢复 PRIMASK。PWM 准备、遥测和诊断都在区外。
 2. 下次 TIM1 复核实时命令和批准代次一致才开始执行。UPDATE 可以更新同一轮目标，不能单独启动。STOP、过期、故障等撤销使旧代次失效，批准不续期。任务记录的阶段可能滞后，甚至跳过两次唤醒之间的短暂阶段。
-3. `AxisMachine_RunSlow` 每 20 拍在原位置运行。待机与校准时复位控制量，对齐时累计慢拍并在第 1200 拍完成时按配置校零，同拍切电流 PI，下一慢拍才切速度 PI。此切换已包含在启动批准内，不等任务再次唤醒。ADC 读取与电流校准仍由原模块完成。
+3. `AxisMachine_RunSlow` 每 20 拍在原位置运行。待机与校准时复位控制量，对齐时累计慢拍并在第 1200 拍完成时按配置更新电角偏置，同拍切电流 PI，下一慢拍才切速度 PI。此切换已包含在启动批准内，不等任务再次唤醒。ADC 读取与电流校准仍由原模块完成。
 4. `AxisMachine_RunFast` 在电流反馈更新后先执行 Iq 限制，再按阶段选择固定方向对齐电压、闭环电流控制或中性占空比。已有故障时 TIM1 跳过控制计算。
 5. 末端硬件输出同时要求原许可条件和 `AxisMachine_IsActive()`。离开临界区后 `AxisMachine_EndCycle` 处理最后一帧校准完成、许可到期或新故障。采样故障仍先关输出，再撤销命令并立即调用 `AxisMachine_Disarm`。异步致命故障无需等待 TIM1 运行，板级锁存和状态字可先于私有阶段更新。
 
@@ -216,8 +216,9 @@ flowchart TD
     A -->|否| R["4 RUNNING · 软件已允许输出"]
 ```
 
-- **两个校准步骤**。启动时 `CurrentSense_Init` 对 ADC1/2/3 执行芯片内部校准。启动注入采样后，TIM1 的 `current_feedback.c` 先等 2000 帧，再取 4096 帧计算电流零偏。只有后者对应 CALIBRATING。没有新帧时计数不前进。
+- **两个校准步骤**。启动时 `CurrentSense_Init` 对 ADC1/2/3 执行芯片内部校准。启动注入采样后，TIM1 的 `current_feedback.c` 先等 2000 帧，再取 4096 帧计算电流零偏。只有后者对应 CALIBRATING。没有新帧时计数不前进。第 6096 个有效帧只完成标定，之后的有效帧才用于反馈换算。
 - **旋变反馈并行更新**。appTask 的 `AD2S1210_Run_1kHz` 通过 SPI1 采集并发布快照。首帧或恢复首帧只有位置，后续有效差分才有速度。TIM1 只读快照，检查位置、速度和年龄。器件故障位目前只作诊断。
+- **预定位与机械原点**。`ALIGNING` 已经走快环调制，固定输出电角为 0、Uq 为 0。`FOC_FinishAlignment` 在启用自动偏置时根据当时的旋变角、方向和极对数比计算换相用的 `theta_offset_rad`。该过程不检测机械原点，也没有单独的转子到位判据。
 - **命令和许可**。`AxisCommandPort_BeginCycle` 先处理故障、STOP、到期与未就绪等情况。只有有效命令才可推进普通目标的 FOC。`AxisCommandPort_FinalPermit` 在本拍末尾再复核。命令、PWM 准备、电流校准、反馈与当拍电流、无故障和无测试锁止都要满足才可能打开输出。待机时未就绪的 START 会被拒绝，恢复条件不会自动启动。已使能时丢失旋变反馈会锁存故障。已有输出或已取得当拍命令许可时，缺少本拍 ADC 帧也会锁存故障。
 - **当前可达范围**。普通目标未确认命令范围，Bench 即使受理命令也给 FOC 传 NULL，功率级强制禁用。正常无故障启动只会观察到 BOOT、CALIBRATING、IDLE。IDLE 不能证明已经满足启动条件，RUNNING 也不能证明转子在转。用 `AXIS_STATUS_STATE(word)` 和 `AXIS_STATUS_INHIBITS(word)` 分别看状态和禁止原因。
 
@@ -339,18 +340,18 @@ FreeRTOS 自带 Idle 和 Timer 服务任务不是额外业务任务，依据 `ta
 
 ## 构建与内存
 
-009.05 普通版 / Bench 的 TIM1_UP_IRQHandler 静态调用深度为 264 / 288 B。appTask 为 216 / 264 B，axisTask 为 184 / 120 B，canTask 为 120 / 340 B。静态调用图不计未解析的回调、中断嵌套和上下文保存。按 heap_4 的 8 B 对齐、每栈及 TCB 各 8 B 头、TCB 92 B、末端 8 B 估算，结合两版 ucHeap 的首尾对齐，仅扣业务任务后堆约余 4768 / 4776 B。普通版新增 CAN 任务本身占用 4208 B。实际水位查看 app_heap_min_free_bytes 和各任务的栈余量。
+009.06 普通版 / Bench 的 TIM1_UP_IRQHandler 静态调用深度为 264 / 288 B。appTask 为 216 / 264 B，axisTask 为 184 / 120 B，canTask 为 120 / 340 B。静态调用图不计未解析的回调、中断嵌套和上下文保存。按 heap_4 的 8 B 对齐、每栈及 TCB 各 8 B 头、TCB 92 B、末端 8 B 估算，结合两版 ucHeap 的首尾对齐，仅扣业务任务后堆约余 4768 / 4776 B。普通版新增 CAN 任务本身占用 4208 B。实际水位查看 app_heap_min_free_bytes 和各任务的栈余量。
 
 | 项目 | 当前事实与依据 |
 | --- | --- |
 | 工具链 / 语言 | ARMCC 5.06 update 7 build 960，C99 + GNU 扩展；每个目标工程71个`.c`、1个`.s`、0 C++；不从扩展名或 AC6 遗留选项推断语言标准 |
 | ABI / 优化 | 实际对象参数 `--cpu Cortex-M7.fp.dp --c99 --gnu -O0 --debug --split_sections`；VFP 硬浮点参数 ABI，MicroLIB；依据 uvprojx、对象属性与 003 记录 |
-| Flash | `0x08000000`、128 KiB，仅一个128 KiB擦除扇区；当前普通/测试目标map的实际ROM为61196/70496 B（59.76/68.84 KiB）。不能在程序尾部安排独立擦除参数区；器件头文件`stm32h750xx.h FLASH_SECTOR_TOTAL/SIZE`与RM0433一致 |
+| Flash | `0x08000000`、128 KiB，仅一个128 KiB擦除扇区；当前普通/测试目标map的实际ROM为61220/70520 B（59.79/68.87 KiB）。不能在程序尾部安排独立擦除参数区；器件头文件`stm32h750xx.h FLASH_SECTOR_TOTAL/SIZE`与RM0433一致 |
 | RAM | DTCM `0x20000000`、128 KiB，当前两个目标使用0 B；AXI SRAM `0x24000000`、512 KiB，普通/测试目标RW+ZI为25808/26384 B，已含静态ucHeap及MSP；依据两目标实际sct/map |
-| RTOS heap / 业务任务 | `ucHeap`仍为16384 B，实际地址见[009.05 两目标 map](validation/009-foc-layers.txt)；普通版和 Bench 的业务栈各合计 11264 B，运行时连同 TCB 从此堆分配，不能再计一次静态 RAM |
-| 中断栈 / 内核任务 | MSP仍4096 B，实际地址见[009.05 两目标 map](validation/009-foc-layers.txt)；Idle/Timer 静态栈 512/1024 B、TCB 各 92 B；启动 C 库堆配置 512 B 但已被链接剔除 |
+| RTOS heap / 业务任务 | `ucHeap`仍为16384 B，实际地址见[009.06 两目标 map](validation/009-foc-layers.txt)；普通版和 Bench 的业务栈各合计 11264 B，运行时连同 TCB 从此堆分配，不能再计一次静态 RAM |
+| 中断栈 / 内核任务 | MSP仍4096 B，实际地址见[009.06 两目标 map](validation/009-foc-layers.txt)；Idle/Timer 静态栈 512/1024 B、TCB 各 92 B；启动 C 库堆配置 512 B 但已被链接剔除 |
 
-项目依据 [FOC_T.uvprojx](../MDK-ARM/FOC_T.uvprojx) `uAC6=0/useUlib/uC99/uGnu`；scatter 由 uVision 生成（`useFile=0`），实际 `.lnp` 引用 `MDK-ARM/FOC_T/FOC_T.sct`。本轮指纹与 map 见 [009.05 构建记录](validation/009-foc-layers.txt)，历史资源见[008构建记录](validation/008-can-query-20261116.txt)，005原map摘录留作历史；可复现全量/增量及独立策略检查命令见 [003 第4节](specs/003-c-port-architecture.md#4-构建语言标准与内存审查快照2026-11-06)。静态容量足够不等于最坏运行栈已经安全。
+项目依据 [FOC_T.uvprojx](../MDK-ARM/FOC_T.uvprojx) `uAC6=0/useUlib/uC99/uGnu`；scatter 由 uVision 生成（`useFile=0`），实际 `.lnp` 引用 `MDK-ARM/FOC_T/FOC_T.sct`。本轮指纹与 map 见 [009.06 构建记录](validation/009-foc-layers.txt)，历史资源见[008构建记录](validation/008-can-query-20261116.txt)，005原map摘录留作历史；可复现全量/增量及独立策略检查命令见 [003 第4节](specs/003-c-port-architecture.md#4-构建语言标准与内存审查快照2026-11-06)。静态容量足够不等于最坏运行栈已经安全。
 
 008.03在2026-11-17存储审查时的旧map摘录见[003原始记录](validation/003-architecture-build.txt)；历史 008.17 资源及指纹见[008 验证记录](validation/008-can-query-20261116.txt)。用户已确认新板仍为STM32H750并增加W25Q32JV（32 Mbit＝4 MiB）和保护相关运放；这是新板硬件信息，不是现有固件能力。当前IOC未配置QSPI，工程没有外Flash存储/启动实现，链接仍全部使用内部Flash/AXI RAM。新板分区、启动与掉电方案统一见[003第10节](specs/003-c-port-architecture.md#10-新板存储与程序执行规划2026-11-17拟议未实施)，尚未实施/板测；新增运放也不等于硬件关断路径已通过。
 
@@ -365,7 +366,7 @@ FreeRTOS 自带 Idle 和 Timer 服务任务不是额外业务任务，依据 `ta
 
 ## 尚未闭合的边界
 
-[open_foc.h](../App/Algorithm/open_foc.h) 仍引用应用层的 `axis_command_core.h`。`OpenFOC_ApplyCommand` 接收 `AxisCommandFrame`，`OpenFOC_EnforceCommandLimit` 调用 `AxisCommand_ClampIq`。这是算法对上层纯 C 规则的依赖，未涉及硬件操作。旋变采样的间隔预算由 Runtime 在启动时传入，转换后的周期数假定运行中主频不变。008.17 的实测超限仍需复查。
+旋变采样的间隔预算由 Runtime 在启动时传入，转换后的周期数假定运行中主频不变。008.17 的实测超限仍需复查。
 
 005–008.06的历史构建与有限板测记录保留于对应spec/validation。历史 008.07已在Bench接入完整CAN START/UPDATE、原始期限与处理结果重读，SRC/HOST/BUILD通过，接口、首单到期及历史结果重读获HW PASS（有限），不能据软件status推断物理关断或带输出运行。当时仅新增电脑辅助脚本。实际工作仍包括同次启动START→UPDATE与异常事务板测、满负载/最坏时序与栈、正常功率配置和完整Axis生命周期、ADC/角度/PWM对时。最高机械转速、实际极对数、允许角误差及真实保护阈值未定；输出准备毛刺、Break路径、故障关断延迟和带输出闭环均需独立验收。
 

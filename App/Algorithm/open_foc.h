@@ -1,7 +1,6 @@
 #ifndef OPEN_FOC_H
 #define OPEN_FOC_H
 
-#include "axis_command_core.h"
 #include "current_feedback.h"
 #include "foc_types.h"
 
@@ -16,8 +15,16 @@
 const FOC_PhaseDuty *OpenFOC_Init(void);
 const FOC_PhaseDuty *OpenFOC_Stop(void);
 void OpenFOC_ResetMotion(void);
-void OpenFOC_ApplyCommand(const AxisCommandFrame *frame);
-void OpenFOC_MirrorAxis(uint8_t running, uint8_t aligning);
+
+/* Axis after approval in TIM1, or Init/Stop to clear. Copy the caller's
+ * finite signed rpm and nonnegative Iq magnitude [A] within validated
+ * limits. NULL clears both targets. No retained pointer, return value,
+ * command validation, permission or hardware access. Only the private
+ * command, speed-control mode (on input) and Watch fields are updated. */
+void OpenFOC_ApplyCommand(const FOC_Command *command);
+/* Init or Axis in TIM1. Copy active and alignment flags (0/1) into Watch
+ * only. No return, failure path, control-state changes or hardware access. */
+void OpenFOC_MirrorControl(uint8_t running, uint8_t aligning);
 void OpenFOC_SetRotorFeedback(float angle_rad, float rpm, uint8_t valid);
 void OpenFOC_SetPhaseCurrent(const CurrentFeedback *sample);
 void OpenFOC_GetSpeed(volatile float *reference, volatile float *measured);
@@ -26,6 +33,10 @@ void OpenFOC_BeginAlignment(void);
 void OpenFOC_StepAlignment(void);
 void OpenFOC_FinishAlignment(void);
 void OpenFOC_Ramp_1ms(void);
+/* Axis in TIM1 after the optional speed PI, before the current PI.
+ * No arguments or return. Clamp Iq reference, speed output and integral
+ * to the current command limit in A. Invalid values map to zero. Only
+ * TIM1 owns these fields. No hardware or measured-current protection. */
 void OpenFOC_EnforceCommandLimit(void);
 const FOC_PhaseDuty *OpenFOC_Run_20kHz(uint8_t align);
 const FOC_PhaseDuty *OpenFOC_NeutralDuty(void);

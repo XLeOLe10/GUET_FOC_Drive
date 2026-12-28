@@ -16,10 +16,10 @@ try {
     if ($LASTEXITCODE -ne 0) { throw 'Command core HOST compile failed' }
     & './build/command-host/axis_command_host_tests.exe'
     if ($LASTEXITCODE -ne 0) { throw 'Command core HOST test failed' }
-    # No HAL, Core or register stubs on this include path.
-    & $Compiler -std=c99 -Wall -Wextra -Werror -pedantic -fsyntax-only -I App/Application -I App/Algorithm -I App/Common -I App/Board App/Algorithm/open_foc.c App/Algorithm/foc_method.c App/Algorithm/foc_identify.c App/Algorithm/current_feedback.c
-    if ($LASTEXITCODE -ne 0) { throw 'FOC requires a hardware header' }
-    Write-Output 'PASS: open_foc.c compiles without HAL or register stubs'
+    # No Application, Service, HAL, Core or register stubs on this include path.
+    & $Compiler -std=c99 -Wall -Wextra -Werror -pedantic -fsyntax-only -I App/Algorithm -I App/Common -I App/Board App/Algorithm/open_foc.c App/Algorithm/foc_method.c App/Algorithm/foc_identify.c App/Algorithm/current_feedback.c App/Algorithm/foc_pi.c
+    if ($LASTEXITCODE -ne 0) { throw 'FOC standalone compilation failed' }
+    Write-Output 'PASS: FOC compiles without Application, Service, HAL or register stubs'
     # Link the production handoff between the algorithm and the board adapter.
     $runtime = Get-Content -Raw -Encoding UTF8 'App/Application/app_runtime.c'
     $commit = [regex]::Match($runtime, '(?ms)^static void CommitDuty\([^\n]+\n\{.*?^\}')
