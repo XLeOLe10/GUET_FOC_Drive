@@ -2,7 +2,7 @@
 #include "can_link.h"
 
 #if AXIS_COMMAND_BENCH_ENABLE
-#include "fdcan.h"
+#include "board_can.h"
 #include "can_link_protocol.h"
 #include <string.h>
 
@@ -14,11 +14,16 @@ typedef char CanTime_age_bound[(CAN_TIME_TICK_US == 32U &&
     CAN_TIME_SERVICE_TICKS != 0U && CAN_TIME_SERVICE_TICKS < 65536U &&
     (9U * CAN_TIME_SERVICE_TICKS + 16U) < 65536U) ? 1 : -1];
 
-#define LINK_ERROR_IR (FDCAN_IR_RF0L | FDCAN_IR_MRAF | FDCAN_IR_WDI | \
-                       FDCAN_IR_PEA | FDCAN_IR_PED | FDCAN_IR_BO | \
-                       FDCAN_IR_EW | FDCAN_IR_EP | FDCAN_IR_ELO)
-#define LINK_POLLED_IR (LINK_ERROR_IR | FDCAN_IR_RF0N | FDCAN_IR_RF0F | \
-                        FDCAN_IR_RF0W | FDCAN_IR_TC | FDCAN_IR_TCF | FDCAN_IR_TFE)
+/* Wire diagnostics and the board's clock observations share these values.
+ * Neither side may silently change the conversion or loss-bit contract. */
+typedef char CanTime_board_contract[(
+    CAN_TIME_TICK_US == BOARD_CAN_TICK_US &&
+    CAN_TIME_SERVICE_TICKS == BOARD_CAN_SERVICE_TICKS &&
+    CAN_TIME_LOSS_TIMEOUT == BOARD_CAN_TIME_TIMEOUT &&
+    CAN_TIME_LOSS_CONFIG == BOARD_CAN_TIME_CONFIG &&
+    CAN_TIME_LOSS_RX_LOST == BOARD_CAN_TIME_RX_LOST &&
+    CAN_TIME_LOSS_HAL == BOARD_CAN_TIME_HAL &&
+    CAN_TIME_LOSS_LINK == BOARD_CAN_TIME_LINK) ? 1 : -1];
 
 volatile uint32_t can_link_rx_count;
 volatile uint32_t can_query_rx_count;
@@ -74,94 +79,41 @@ static void TimeLost(uint32_t reason)
     PublishTimeDiagnostics();
 }
 
-/* Fixed clock/timing fields have initialization-only writers in this image:
- * MX_FDCAN1_Init and the single CanLink_Init. No legal runtime reconfiguration
- * may overlap a lease check; fatal/NMI paths disable outputs and do not return.
- * Audit these fields once PER CALL, never cache them across calls or IRQs. */
-static uint32_t TimeFixedConfigurationValid(void)
-{
-    const uint32_t nbtp_mask = FDCAN_NBTP_NSJW | FDCAN_NBTP_NBRP |
-                               FDCAN_NBTP_NTSEG1 | FDCAN_NBTP_NTSEG2;
-    return (hfdcan1.Instance == FDCAN1) &&
-        ((hfdcan1.Instance->NBTP & nbtp_mask) == 0x00040601UL) &&
-        ((hfdcan1.Instance->TSCC & (FDCAN_TSCC_TCP | FDCAN_TSCC_TSS)) ==
-            (FDCAN_TIMESTAMP_PRESC_16 | FDCAN_TIMESTAMP_INTERNAL)) &&
-        ((hfdcan1.Instance->TOCC & (FDCAN_TOCC_TOP | FDCAN_TOCC_TOS |
-                                   FDCAN_TOCC_ETOC)) ==
-            ((CAN_TIME_SERVICE_TICKS << FDCAN_TOCC_TOP_Pos) |
-             FDCAN_TIMEOUT_CONTINUOUS | FDCAN_TOCC_ETOC)) &&
-        (hfdcan1.Instance->IE == 0U) && (hfdcan1.Instance->ILE == 0U) &&
-        ((DBGMCU->APB1HFZ1 & DBGMCU_APB1HFZ1_DBG_FDCAN) == 0U) &&
-        /* HAL's CCU bypass uses BCC=1 and CDIV=0 for kernel-clock DIV1. */
-        ((FDCAN_CCU->CCFG & (FDCANCCU_CCFG_BCC | FDCANCCU_CCFG_CDIV |
-                             FDCANCCU_CCFG_SWR)) == FDCANCCU_CCFG_BCC) &&
-        (__HAL_RCC_GET_FDCAN_SOURCE() == RCC_FDCANCLKSOURCE_HSE) &&
-        (HSE_VALUE == 25000000U);
-}
-
-/* Hardware can change mode/readiness while software configuration is fixed. */
-static uint32_t TimeModeClockValid(void)
-{
-    const uint32_t forbidden_mode = FDCAN_CCCR_INIT | FDCAN_CCCR_CSR |
-        FDCAN_CCCR_CSA | FDCAN_CCCR_MON | FDCAN_CCCR_TEST | FDCAN_CCCR_ASM |
-        FDCAN_CCCR_FDOE | FDCAN_CCCR_BRSE;
-    return (hfdcan1.Instance == FDCAN1) &&
-        ((hfdcan1.Instance->CCCR & forbidden_mode) == 0U) &&
-        ((RCC->CR & RCC_CR_HSERDY) != 0U);
-}
-
-static uint32_t TimeConfigurationValid(void)
-{
-    return TimeFixedConfigurationValid() && TimeModeClockValid() &&
-        (HAL_RCCEx_GetPeriphCLKFreq(RCC_PERIPHCLK_FDCAN) == 25000000U);
-}
-
+/* TIM1 and canTask. No arguments, writes or clock reloads. Require both
+ * private software trust and fresh read-only board status before and after
+ * taking the timestamp. Only canTask can invalidate trust after startup. */
 static uint32_t LeaseHardwareValid(void)
 {
-    return (time_state == CAN_TIME_TRACKING) && TimeModeClockValid() &&
-        ((hfdcan1.Instance->IR & (FDCAN_IR_TOO | FDCAN_IR_RF0L | FDCAN_IR_MRAF |
-                                  FDCAN_IR_WDI | FDCAN_IR_BO)) == 0U) &&
-        ((hfdcan1.Instance->TOCV & FDCAN_TOCV_TOC) != 0U);
+    return (time_state == CAN_TIME_TRACKING) && BoardCAN_ClockHealthy();
 }
 
 uint32_t CanLink_LeaseValid(uint32_t origin_tick, uint32_t lifetime_ticks)
 {
-    uint32_t elapsed;
     if ((origin_tick > 0xFFFFU) || (lifetime_ticks == 0U) ||
-        (lifetime_ticks > CAN_TXN_MAX_TICKS) || !LeaseHardwareValid() ||
-        !TimeFixedConfigurationValid()) return 0U;
-    elapsed = (uint32_t)(uint16_t)(hfdcan1.Instance->TSCV - origin_tick);
-    /* Dynamic trust/mode/clock/error/timeout checks still surround the sample.
-     * Both BeginCycle and FinalPermit independently call this same guard. */
-    return (uint32_t)((elapsed < lifetime_ticks) && LeaseHardwareValid());
+        (lifetime_ticks > CAN_TXN_MAX_TICKS) || !LeaseHardwareValid()) return 0U;
+    return BoardCAN_WithinTicks(origin_tick, lifetime_ticks) && LeaseHardwareValid();
 }
 
+/* Init or canTask, no arguments. Read board clock status without clearing
+ * events. Publish sticky loss when observed and return 1 only if tracking. */
 static uint32_t CheckTime(void)
 {
-    uint32_t reasons = 0U;
-    uint32_t ir;
+    uint32_t reasons;
     if (time_state != CAN_TIME_TRACKING) return 0U;
-    if (TimeConfigurationValid() == 0U) reasons |= CAN_TIME_LOSS_CONFIG;
-    /* Also catch loss/fatal events arising after PollErrors. Only that owner
-     * clears/counts old link events; observing them here changes time only. */
-    ir = hfdcan1.Instance->IR;
-    if ((ir & FDCAN_IR_RF0L) != 0U) reasons |= CAN_TIME_LOSS_RX_LOST;
-    if ((ir & (FDCAN_IR_MRAF | FDCAN_IR_WDI | FDCAN_IR_BO)) != 0U)
-        reasons |= CAN_TIME_LOSS_LINK;
-    /* TOO is sticky and is NEVER cleared by this service, even at Init.
-     * Reading zero TOCV is also conservative failure, including boundary races. */
-    if (((ir & FDCAN_IR_TOO) != 0U) ||
-        ((hfdcan1.Instance->TOCV & FDCAN_TOCV_TOC) == 0U))
-        reasons |= CAN_TIME_LOSS_TIMEOUT;
+    reasons = BoardCAN_TimeFaults();
     if (reasons != 0U) TimeLost(reasons);
     return (uint32_t)(time_state == CAN_TIME_TRACKING);
 }
 
+/* canTask, no return value. Reload resets only the progress timeout.
+ * Observe takes a successfully dequeued SOF in raw ticks and reads age
+ * between clock checks. Both update task-owned state and diagnostics,
+ * marking age unknown on loss. No command deadline is extended. */
 static void ReloadServiceTimer(void)
 {
     if (CheckTime() != 0U)
     {
-        if (HAL_FDCAN_ResetTimeoutCounter(&hfdcan1) != HAL_OK)
+        if (BoardCAN_ReloadTimeout() == 0U)
             TimeLost(CAN_TIME_LOSS_HAL);
         else
             (void)CheckTime(); /* Reloading TOCV cannot erase a sticky TOO. */
@@ -175,8 +127,7 @@ static void ObserveRxAge(uint32_t rx_timestamp)
     last_rx_age_us = UINT32_MAX;
     if (CheckTime() != 0U)
     {
-        age = (uint32_t)(uint16_t)(hfdcan1.Instance->TSCV - rx_timestamp) *
-              CAN_TIME_TICK_US;
+        age = BoardCAN_AgeTicks(rx_timestamp) * CAN_TIME_TICK_US;
         if (CheckTime() != 0U) last_rx_age_us = age;
     }
     PublishTimeDiagnostics();
@@ -190,7 +141,8 @@ static void LinkError(uint32_t flags)
 
 void CanLink_Init(const CanLinkProviders *providers)
 {
-    FDCAN_FilterTypeDef filter = {0};
+    BoardCAN_Result result;
+    uint32_t time_faults;
     if (init_attempted != 0U) return;
     init_attempted = 1U;
     PublishTimeDiagnostics();
@@ -205,69 +157,13 @@ void CanLink_Init(const CanLinkProviders *providers)
         return;
     }
     callbacks = *providers;
-    /* Check generated geometry before directly peeking the FIFO header below.
-     * This service assumes sole FDCAN1 use and an 8-byte blocking FIFO. */
-    if ((hfdcan1.Instance != FDCAN1) ||
-        (hfdcan1.State != HAL_FDCAN_STATE_READY) ||
-        (hfdcan1.Init.FrameFormat != FDCAN_FRAME_CLASSIC) ||
-        (hfdcan1.Init.Mode != FDCAN_MODE_NORMAL) ||
-        (hfdcan1.Init.AutoRetransmission != DISABLE) ||
-        (hfdcan1.Init.MessageRAMOffset != 0U) ||
-        (hfdcan1.Init.StdFiltersNbr != 1U) ||
-        (hfdcan1.Init.ExtFiltersNbr != 0U) ||
-        (hfdcan1.Init.RxFifo0ElmtsNbr != 8U) ||
-        (hfdcan1.Init.RxFifo0ElmtSize != FDCAN_DATA_BYTES_8) ||
-        (hfdcan1.Init.RxFifo1ElmtsNbr != 0U) ||
-        (hfdcan1.Init.RxBuffersNbr != 0U) ||
-        (hfdcan1.Init.TxEventsNbr != 0U) ||
-        (hfdcan1.Init.TxBuffersNbr != 0U) ||
-        (hfdcan1.Init.TxFifoQueueElmtsNbr != 32U) ||
-        (hfdcan1.Init.TxElmtSize != FDCAN_DATA_BYTES_8) ||
-        (hfdcan1.msgRam.RxFIFO0SA != (SRAMCAN_BASE + 4U)) ||
-        (hfdcan1.msgRam.EndAddress != (SRAMCAN_BASE + 644U)) ||
-        (hfdcan1.Instance->IE != 0U) || (hfdcan1.Instance->ILE != 0U))
+    result = BoardCAN_Init(CAN_LINK_REQUEST_ID, &time_faults);
+    if (time_faults != 0U) TimeLost(time_faults);
+    if (result != BOARD_CAN_OK)
     {
-        LinkError(CAN_LINK_ERROR_CONFIG);
+        LinkError(result == BOARD_CAN_CONFIG_ERROR ? CAN_LINK_ERROR_CONFIG : CAN_LINK_ERROR_INIT);
         can_link_diag.state = 2U;
-        TimeLost(CAN_TIME_LOSS_CONFIG);
-        return;
-    }
-    filter.IdType = FDCAN_STANDARD_ID;
-    filter.FilterIndex = 0U;
-    filter.FilterType = FDCAN_FILTER_MASK;
-    filter.FilterConfig = FDCAN_FILTER_TO_RXFIFO0;
-    filter.FilterID1 = CAN_LINK_REQUEST_ID;
-    filter.FilterID2 = 0x7FFU;
-    if ((HAL_FDCAN_ConfigFilter(&hfdcan1, &filter) != HAL_OK) ||
-        (HAL_FDCAN_ConfigGlobalFilter(&hfdcan1, FDCAN_REJECT, FDCAN_REJECT,
-             FDCAN_REJECT_REMOTE, FDCAN_REJECT_REMOTE) != HAL_OK) ||
-        (HAL_FDCAN_ConfigRxFifoOverwrite(&hfdcan1, FDCAN_RX_FIFO0,
-             FDCAN_RX_FIFO_BLOCKING) != HAL_OK))
-    {
-        LinkError(CAN_LINK_ERROR_INIT);
-        can_link_diag.state = 2U;
-        TimeLost(CAN_TIME_LOSS_LINK);
-        return;
-    }
-    /* READY alone does not prove that reinitializing hardware had no old RX.
-     * Resetting TSCV is safe as an age origin only with an empty receive FIFO. */
-    if ((hfdcan1.Instance->RXF0S & FDCAN_RXF0S_F0FL) != 0U)
-        TimeLost(CAN_TIME_LOSS_CONFIG);
-    __HAL_DBGMCU_UnFreeze_FDCAN();
-    if ((HAL_FDCAN_ConfigTimestampCounter(&hfdcan1, FDCAN_TIMESTAMP_PRESC_16) != HAL_OK) ||
-        (HAL_FDCAN_EnableTimestampCounter(&hfdcan1, FDCAN_TIMESTAMP_INTERNAL) != HAL_OK) ||
-        (HAL_FDCAN_ConfigTimeoutCounter(&hfdcan1, FDCAN_TIMEOUT_CONTINUOUS,
-                                       CAN_TIME_SERVICE_TICKS) != HAL_OK) ||
-        (HAL_FDCAN_EnableTimeoutCounter(&hfdcan1) != HAL_OK) ||
-        (HAL_FDCAN_ResetTimestampCounter(&hfdcan1) != HAL_OK) ||
-        (HAL_FDCAN_ResetTimeoutCounter(&hfdcan1) != HAL_OK))
-        TimeLost(CAN_TIME_LOSS_HAL);
-    /* Time setup failure must not prevent diagnostic communication. */
-    if (HAL_FDCAN_Start(&hfdcan1) != HAL_OK)
-    {
-        LinkError(CAN_LINK_ERROR_INIT);
-        can_link_diag.state = 2U;
-        TimeLost(CAN_TIME_LOSS_LINK);
+        TimeLost(result == BOARD_CAN_CONFIG_ERROR ? CAN_TIME_LOSS_CONFIG : CAN_TIME_LOSS_LINK);
         return;
     }
     can_link_diag.state = 1U;
@@ -279,30 +175,32 @@ void CanLink_Init(const CanLinkProviders *providers)
     PublishTimeDiagnostics();
 }
 
+/* canTask only, no parameters or return value. Owns error counters and
+ * sticky link state. Read once through Board, publish loss before ack,
+ * then collect error counts. No hardware restart on failure. */
 static void PollErrors(void)
 {
-    uint32_t ir = hfdcan1.Instance->IR & LINK_POLLED_IR;
-    uint32_t psr = hfdcan1.Instance->PSR; /* LEC is read once by this owner. */
+    BoardCAN_Events events;
     uint32_t flags = 0U;
-    if ((ir & FDCAN_IR_RF0L) != 0U)
+    BoardCAN_ReadEvents(&events);
+    if (events.rx_lost != 0U)
     {
         can_link_diag.rx_lost_events++;
         flags |= CAN_LINK_ERROR_RX_LOST;
         TimeLost(CAN_TIME_LOSS_RX_LOST);
     }
-    if ((ir & (FDCAN_IR_PEA | FDCAN_IR_PED | FDCAN_IR_EW |
-               FDCAN_IR_EP | FDCAN_IR_ELO)) != 0U)
+    if (events.protocol != 0U)
     {
         can_link_diag.protocol_error_events++;
         flags |= CAN_LINK_ERROR_PROTOCOL;
     }
-    if ((ir & (FDCAN_IR_MRAF | FDCAN_IR_WDI)) != 0U)
+    if (events.ram != 0U)
     {
         flags |= CAN_LINK_ERROR_RAM;
         TimeLost(CAN_TIME_LOSS_LINK);
         can_link_diag.state = 2U;
     }
-    if (((psr & FDCAN_PSR_BO) != 0U) || ((ir & FDCAN_IR_BO) != 0U))
+    if (events.bus_off != 0U)
     {
         flags |= CAN_LINK_ERROR_BUS_OFF;
         TimeLost(CAN_TIME_LOSS_LINK);
@@ -310,14 +208,15 @@ static void PollErrors(void)
     }
     /* Publish private loss BEFORE clearing hardware evidence: TIM1 may
      * preempt here and must never see TRACKING with its fault flags erased. */
-    if (ir != 0U) __HAL_FDCAN_CLEAR_FLAG(&hfdcan1, ir); /* W1C, not RMW */
+    BoardCAN_AckEvents(&events);
     if (flags != 0U)
     {
-        uint32_t ecr = hfdcan1.Instance->ECR;
-        can_link_diag.last_ir = ir;
-        can_link_diag.last_lec = psr & FDCAN_PSR_LEC;
-        can_link_diag.tx_error_count = (ecr & FDCAN_ECR_TEC) >> FDCAN_ECR_TEC_Pos;
-        can_link_diag.rx_error_count = (ecr & FDCAN_ECR_REC) >> FDCAN_ECR_REC_Pos;
+        uint32_t tx, rx;
+        BoardCAN_ErrorCounts(&tx, &rx);
+        can_link_diag.last_ir = events.pending;
+        can_link_diag.last_lec = events.lec;
+        can_link_diag.tx_error_count = tx;
+        can_link_diag.rx_error_count = rx;
         LinkError(flags);
     }
 }
@@ -637,18 +536,15 @@ static uint8_t HandleStop(uint32_t request_id)
 
 void CanLink_Poll(void)
 {
-    FDCAN_RxHeaderTypeDef rx;
-    FDCAN_TxHeaderTypeDef tx = {0};
+    BoardCAN_RxHeader rx;
+    BoardCAN_Result result;
     CanLinkFrame request;
     CanLinkFrame reply;
     CanLinkTargetPair pair;
     CanLinkTransactionFrame fragment;
-    uint32_t index;
-    uint32_t fill;
     uint32_t stop_id;
     uint8_t opcode;
     uint8_t check_result;
-    volatile const uint32_t *element;
     PublishTimeDiagnostics();
     if (can_link_diag.state == 1U)
     {
@@ -657,60 +553,44 @@ void CanLink_Poll(void)
     }
     RefreshTransaction();
     if (can_link_diag.state != 1U) return;
-    fill = HAL_FDCAN_GetRxFifoFillLevel(&hfdcan1, FDCAN_RX_FIFO0);
-    if (fill == 0U)
+    result = BoardCAN_Receive(&rx, request.data);
+    if (result == BOARD_CAN_EMPTY)
     {
         (void)CheckTime();
         return;
     }
-
-    /* HAL 1.12.1 GetRxMessage copies DLCtoBytes[DLC] without clamping to
-     * configured element size. Classic frames may carry DLC 9..15. Reject
-     * non-8 DLC BEFORE HAL copies, avoiding both buffer and slot over-read.
-     * Blocking FIFO + sole consumer keeps this element stable until ack. */
-    index = (hfdcan1.Instance->RXF0S & FDCAN_RXF0S_F0GI) >> FDCAN_RXF0S_F0GI_Pos;
-    if ((fill > 8U) || (index >= 8U) ||
-        ((hfdcan1.Instance->RXF0C & (FDCAN_RXF0C_F0OM | FDCAN_RXF0C_F0S |
-                                    FDCAN_RXF0C_F0SA)) !=
-            ((8U << FDCAN_RXF0C_F0S_Pos) | (1U << FDCAN_RXF0C_F0SA_Pos))) ||
-        ((hfdcan1.Instance->RXESC & FDCAN_RXESC_F0DS) != 0U) ||
-        (hfdcan1.Init.RxFifo0ElmtsNbr != 8U) ||
-        (hfdcan1.Init.RxFifo0ElmtSize != FDCAN_DATA_BYTES_8) ||
-        (hfdcan1.msgRam.RxFIFO0SA != (SRAMCAN_BASE + 4U)))
+    if (result == BOARD_CAN_CONFIG_ERROR)
     {
         LinkError(CAN_LINK_ERROR_CONFIG);
         can_link_diag.state = 2U;
         TimeLost(CAN_TIME_LOSS_CONFIG);
         return;
     }
-    element = (volatile const uint32_t *)(uintptr_t)
-        (hfdcan1.msgRam.RxFIFO0SA + index * 16U);
-    if (((element[1] >> 16U) & 0xFU) != 8U)
+    if (result == BOARD_CAN_DISCARDED)
     {
-        hfdcan1.Instance->RXF0A = index;
         last_rx_age_us = UINT32_MAX;
         (void)CheckTime();
         PublishTimeDiagnostics();
         can_link_diag.rejected_count++;
         return;
     }
-    if (HAL_FDCAN_GetRxMessage(&hfdcan1, FDCAN_RX_FIFO0, &rx, request.data) != HAL_OK)
+    if (result != BOARD_CAN_OK)
     {
         LinkError(CAN_LINK_ERROR_HAL);
         TimeLost(CAN_TIME_LOSS_HAL); /* No FIFO progress can be assumed. */
         return;
     }
-    ObserveRxAge(rx.RxTimestamp);
+    ObserveRxAge(rx.timestamp);
     RefreshTransaction();
-    request.id = rx.Identifier;
-    request.extended = (uint8_t)(rx.IdType != FDCAN_STANDARD_ID);
-    request.remote = (uint8_t)(rx.RxFrameType != FDCAN_DATA_FRAME);
-    request.fd = (uint8_t)(rx.FDFormat != FDCAN_CLASSIC_CAN);
-    request.brs = (uint8_t)(rx.BitRateSwitch != FDCAN_BRS_OFF);
-    request.length = (uint8_t)((rx.DataLength == FDCAN_DLC_BYTES_8) ? 8U : 0U);
+    request.id = rx.id;
+    request.extended = rx.extended;
+    request.remote = rx.remote;
+    request.fd = rx.fd;
+    request.brs = rx.brs;
+    request.length = rx.length;
     if (CanLinkProtocol_ReadTransaction(&request, &fragment) != 0)
     {
-        if (HandleTransaction(&fragment, rx.RxTimestamp, &reply) == 0U)
+        if (HandleTransaction(&fragment, rx.timestamp, &reply) == 0U)
         {
             can_link_diag.rejected_count++;
             return;
@@ -757,21 +637,14 @@ void CanLink_Poll(void)
             }
         }
     }
-    if (HAL_FDCAN_GetTxFifoFreeLevel(&hfdcan1) == 0U)
+    result = BoardCAN_Send(reply.id, reply.data);
+    if (result == BOARD_CAN_BUSY)
     {
         can_link_diag.tx_busy_count++;
         LinkError(CAN_LINK_ERROR_TX_BUSY);
         return; /* drop reply; no wait, retry or software backlog */
     }
-    tx.Identifier = reply.id;
-    tx.IdType = FDCAN_STANDARD_ID;
-    tx.TxFrameType = FDCAN_DATA_FRAME;
-    tx.DataLength = FDCAN_DLC_BYTES_8;
-    tx.ErrorStateIndicator = FDCAN_ESI_ACTIVE;
-    tx.BitRateSwitch = FDCAN_BRS_OFF;
-    tx.FDFormat = FDCAN_CLASSIC_CAN;
-    tx.TxEventFifoControl = FDCAN_NO_TX_EVENTS;
-    if (HAL_FDCAN_AddMessageToTxFifoQ(&hfdcan1, &tx, reply.data) != HAL_OK)
+    if (result != BOARD_CAN_OK)
     {
         LinkError(CAN_LINK_ERROR_HAL);
         return;

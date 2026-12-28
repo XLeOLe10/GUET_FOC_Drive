@@ -125,6 +125,11 @@ int main(void)
     const uint32_t sr_flags[4] = {RNG_SR_CECS, RNG_SR_CEIS, RNG_SR_SECS, RNG_SR_SEIS};
     uint32_t old[4], now[4];
     Reset();
+    CHECK(BoardIO_RngReadWord(NULL) == BOARD_RNG_ERROR_CONFIG && calls == 0U);
+    CHECK(APP_BOOT_ERROR_CONFIG == 1U && APP_BOOT_ERROR_CLOCK == 2U &&
+          APP_BOOT_ERROR_SEED == 4U && APP_BOOT_ERROR_TIMEOUT == 8U &&
+          APP_BOOT_ERROR_HAL == 16U && APP_BOOT_ERROR_REPEAT == 32U &&
+          APP_BOOT_ERROR_ZERO == 64U);
     CheckWords(APP_BOOT_STATE_NOT_READY, NULL);
     InitBootIdentity();
     CHECK(calls == 5U); /* First word discarded, four retained. */
@@ -600,16 +605,50 @@ def check_adc_runtime_order(repo, source):
         "if (sample_ok == 0U) reason |= BOARD_FAULT_ADC_FRAME;",
         "uint32_t capture_adc_fault =", "BoardSafety_LatchFault(reason);",
         "AxisCommandPort_RejectActive(AXIS_CMD_FAULT);", "command_permit = 0U;",
-        "AxisMachine_Disarm(CurrentFeedback_IsReady(), board_fault_mask);", "if (capture_adc_fault != 0U)")]
+        "CommitDuty(AxisMachine_Disarm(CurrentFeedback_IsReady(), board_fault_mask));", "if (capture_adc_fault != 0U)")]
     assert positions == sorted(positions)
     assert re.search(r"capture_adc_fault\s*=.*?board_fault_mask == 0U.*?command_permit != 0U.*?sample_ok == 0U", gate, re.S)
     assert source.index("OpenFOC_SetPhaseCurrent(") < fault_start
     safety = (repo / "App/Board/board_safety.c").read_text(encoding="utf-8")
     latch = safety.split("void BoardSafety_LatchFault(uint32_t reason)", 1)[1].split("\n}", 1)[0]
-    assert latch.index("BoardSafety_DisableOutputs();") < latch.index("board_fault_mask |= reason;")
+    assert (latch.index("BoardSafety_DisableOutputs();") < latch.index("board_fault_mask |= reason;")
+            < latch.index("BoardSafety_OnFaultLatched();"))
     monitor = (repo / "App/Algorithm/current_feedback.c").read_text(encoding="utf-8")
     assert "CurrentSense_" not in monitor and "clarke(" not in monitor and "park(" not in monitor
     return "PASS: source-order checks: ADC feedback isolated from JDR; capture follows original fault/disarm. Full IRQ execution and physical disable timing are NOT modeled.\n"
+
+
+def check_board_boundaries(repo, source):
+    """Source guard for the project's peripheral names and sole normal output writer."""
+    app = repo / "App"
+    comments = re.compile(r"/\*.*?\*/|//[^\n]*", re.S)
+    peripheral = re.compile(
+        r"\b(?:(?:__)?HAL_\w+\s*\(|h(?:adc|tim|fdcan|spi|uart)\d+\b|hrng\b|"
+        r"(?:TIM\d+|GPIO[A-K]|ADC\d+|FDCAN\d+|SPI\d+|USART\d+|RCC|RNG)\s*->)")
+    upper = {p.name for layer in ("Application", "Service", "Algorithm")
+             for p in (app / layer).rglob("*.h")}
+    for path in app.rglob("*.[ch]"):
+        code = comments.sub("", path.read_text(encoding="utf-8", errors="replace"))
+        includes = set(re.findall(r'^\s*#\s*include\s*[<"](?:[^">]*/)?([^">/]+)[">]', code, re.M))
+        if path.is_relative_to(app / "Board"):
+            assert not includes & upper, (path, includes & upper)
+            continue
+        assert not peripheral.search(code), path
+        if path.is_relative_to(app / "Algorithm"):
+            assert not includes & {"board_pwm.h", "board_safety.h", "board_io.h", "board_can.h"}, path
+        if path != app / "Application/app_runtime.c":
+            assert not re.search(r"\b(?:BoardPWM_\w+|BoardSafety_SetOutputsEnabled)\s*\(", code), path
+
+    code = comments.sub("", source)
+    commit = code.split("static void CommitDuty(", 1)[1].split("\n}", 1)[0]
+    assert code.count("BoardPWM_WriteDuty(") == commit.count("BoardPWM_WriteDuty(") == 1
+    fast = code.split("void AppRuntime_FastISR(void)", 1)[1].split("\n}", 1)[0]
+    assert code.count("BoardSafety_SetOutputsEnabled(") == fast.count("BoardSafety_SetOutputsEnabled(") == 1
+    startup = code.split("void AppRuntime_TaskStart(void)", 1)[1].split("\n}", 1)[0]
+    assert (startup.index("BoardPWM_StartTrigger();") < startup.index("runtime_started = 1U;")
+            < startup.index("__DMB();", startup.index("runtime_started = 1U;"))
+            < startup.index("BoardPWM_StartUpdateIRQ();"))
+    print("PASS: Board peripheral boundary, PWM submission, trigger publication and normal enable owner")
 
 
 def check_cube_tasks(repo, source):
@@ -1088,10 +1127,6 @@ static void ObservePark(float *id, float *iq, float alpha, float beta, float sin
 #include "current_feedback.c"
 #include "foc_method.c"
 #include "open_foc.c"
-void BoardPWM_WriteDuty(float du, float dv, float dw)
-{
-    (void)du; (void)dv; (void)dw;
-}
 #undef clarke
 #undef fast_sin_cos
 #undef park
@@ -1573,14 +1608,14 @@ def check_early_adc_order(source, early_block, process_block):
     assert order == sorted(order)
     # Both targets retain their own command boundary. Bench always feeds
     # NULL to the state machine, even when its protocol test has a permit.
-    assert "AxisMachine_BeginCycle(NULL, ready_current, board_fault_mask);" in fast
-    assert "AxisMachine_BeginCycle(command_frame, CurrentFeedback_IsReady(), board_fault_mask);" in fast
+    assert "CommitDuty(AxisMachine_BeginCycle(NULL, ready_current, board_fault_mask));" in fast
+    assert "CommitDuty(AxisMachine_BeginCycle(command_frame, CurrentFeedback_IsReady(), board_fault_mask));" in fast
     order = [fast.index(text) for text in (
         "AxisMachine_BeginCycle(", "OpenFOC_SetRotorFeedback(", "AxisMachine_RunSlow();",
-        "/* ADC RAW PROCESS BEGIN", "OpenFOC_SetPhaseCurrent(", "AxisMachine_RunFast();",
+        "/* ADC RAW PROCESS BEGIN", "OpenFOC_SetPhaseCurrent(", "CommitDuty(AxisMachine_RunFast());",
         "active_phase = AxisMachine_IsActive();", "AxisCommandPort_FinalPermit(",
         "BoardSafety_SetOutputsEnabled((uint8_t)(allow && active_phase));",
-        "AxisStatus_Publish(", "__set_PRIMASK(saved);", "AxisMachine_EndCycle(")]
+        "AxisStatus_Publish(", "__set_PRIMASK(saved);", "CommitDuty(AxisMachine_EndCycle(")]
     assert order == sorted(order)
     assert fast.count("CurrentSense_HasNewSample()") == fast.count("CurrentSense_GetRaw(") == 2
     for block in (early_block, process_block):
@@ -1602,6 +1637,12 @@ def main():
     end = "/* BOOT IDENTITY END */"
     assert source.count(begin) == source.count(end) == 1
     block = source.split(begin, 1)[1].split(end, 1)[0]
+    io = (repo / "App/Board/board_io.c").read_text(encoding="utf-8")
+    rng = io.split("/* BOARD RNG BEGIN */", 1)[1].split("/* BOARD RNG END */", 1)[0]
+    assert "HAL_RNG_GenerateRandomNumber(" in rng and '"app_runtime.h"' not in io
+    assert not any(x in source for x in ("hrng.", "HAL_RNG_", "HAL_GetTick(", "huart1.", "HAL_UART_"))
+    assert "HAL_GetTick(" not in (repo / "App/Application/axis_command.c").read_text(encoding="utf-8")
+    block = rng + block
     assert source.count("    InitBootIdentity();") == 1
     main_source = (repo / "Core/Src/main.c").read_text(encoding="utf-8")
     assert main_source.index("  MX_RNG_Init();") < main_source.index("  AppRuntime_Init();")
@@ -1726,6 +1767,7 @@ def main():
 
 
     task_source = (repo / "Core/Src/freertos.c").read_text(encoding="utf-8")
+    check_board_boundaries(repo, source)
     check_cube_tasks(repo, task_source)
     declarations = task_source.split("/* USER CODE END Variables */", 1)[1].split("/* Hook prototypes */", 1)[0]
     (out / "runtime_task_declarations.h").write_text(declarations, encoding="utf-8", newline="\n")

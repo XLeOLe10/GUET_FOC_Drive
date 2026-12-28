@@ -8,9 +8,17 @@ Push-Location -LiteralPath $canServiceRepo
 try {
     $env:PATH = (Split-Path -Parent $Compiler) + ';' + $env:PATH
     New-Item -ItemType Directory -Path 'build/can-host' -Force | Out-Null
+    # The service compiles without HAL headers, the driver without App/Service
+    # or App/Application. Link those exact objects to exercise their boundary.
+    $flags = @('-std=c99', '-Wall', '-Wextra', '-Werror', '-pedantic',
+        '-DAXIS_COMMAND_BENCH_ENABLE=1', '-DBOARD_POWER_STAGE_MODE=BOARD_POWER_STAGE_DISABLED')
+    & $Compiler @flags -I App/Board -c App/Service/can_link.c -o build/can-host/can_link.o
+    if ($LASTEXITCODE -ne 0) { throw 'CAN service requires an unexpected dependency' }
     # GCC 4.5 warns on the valid C99 aggregate {0} idiom used by HAL callers.
-    & $Compiler -std=c99 -Wall -Wextra -Werror -Wno-missing-field-initializers -pedantic -I tests/can_link_stubs -I App/Application -I App/Algorithm -I App/Common -I App/Service -I App/Board -I Core/Inc `
-        tests/can_link_service_host.c App/Service/can_link.c App/Service/can_link_protocol.c App/Application/axis_command_core.c `
+    & $Compiler @flags -Wno-missing-field-initializers -I tests/can_link_stubs -c App/Board/board_can.c -o build/can-host/board_can.o
+    if ($LASTEXITCODE -ne 0) { throw 'Board CAN compile failed' }
+    & $Compiler @flags -Wno-missing-field-initializers -I tests/can_link_stubs -I App/Application -I App/Algorithm -I App/Common -I App/Service -I App/Board -I Core/Inc `
+        tests/can_link_service_host.c build/can-host/board_can.o build/can-host/can_link.o App/Service/can_link_protocol.c App/Application/axis_command_core.c `
         -o build/can-host/can_link_service_host.exe
     if ($LASTEXITCODE -ne 0) { throw 'CAN service HOST compile failed' }
     $canScenarios = @('valid', 'lengths', 'rejects', 'busy', 'rx-fail', 'tx-fail',

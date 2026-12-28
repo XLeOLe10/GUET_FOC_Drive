@@ -27,8 +27,16 @@ void BoardSafety_DisableOutputs(void);
 /* Only TIM1 may request enable; caller holds a short PRIMASK section.
  * Startup/task code may only disable. No HAL/RTOS calls inside this function. */
 void BoardSafety_SetOutputsEnabled(uint8_t enable);
-/* Irreversible until MCU reset; clears EN/MOE and CH1-3 enables, preserves CH4. */
+/* Any fault path, including early startup, tasks and exceptions. Input is
+ * a nonzero BOARD_FAULT_* bit mask. No return value. Under PRIMASK disable
+ * EN/MOE and CH1-3, preserve CH4, record first cause and accumulate faults
+ * until reset. Notify the RAM observer only after shutdown and recording. */
 void BoardSafety_LatchFault(uint32_t reason);
+/* Fixed link-time observer. Called only by LatchFault with IRQs masked,
+ * after hardware shutdown and fault recording, even before main or during
+ * fatal exceptions. No arguments or result. Only latch a RAM diagnostic.
+ * No peripheral access, allocation, RTOS, blocking or call back into Board. */
+void BoardSafety_OnFaultLatched(void);
 #if defined(__CC_ARM)
 __declspec(noreturn) void BoardSafety_Fatal(uint32_t reason);
 #elif defined(__GNUC__)

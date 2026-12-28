@@ -47,6 +47,10 @@ void CurrentSense_CaptureFault(uint32_t body_entry_cycles,
  * so Cortex-M7 data-cache coherency does not enter the 20 kHz current path.
  */
 
+/* Runtime, once at startup. Init in main calibrates ADC1-3 and clears flags.
+ * Start in appTask arms all three injected groups before TRGO2. No arguments
+ * or results. No shared software state. A HAL error stops startup and
+ * disables outputs synchronously through BoardSafety_Fatal. */
 void CurrentSense_Init(void);
 void CurrentSense_Start(void);
 uint8_t CurrentSense_HasNewSample(void);

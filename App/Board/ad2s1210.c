@@ -1,6 +1,5 @@
 #include "ad2s1210.h"
 #include "motor_config.h"
-#include "app_policy.h"
 #include "main.h"
 #include "spi.h"
 
@@ -80,6 +79,9 @@ volatile uint8_t ad2s_lot_high_readback = 0xFFU;
 volatile uint8_t ad2s_lot_low_readback = 0xFFU;
 volatile uint8_t ad2s_threshold_config_status = (uint8_t)HAL_ERROR;
 volatile uint32_t ad2s_exc_frequency_hz = 0U;
+/* Fixed at init, then read only by the acquisition task. */
+static uint32_t max_interval_ms;
+static uint32_t max_interval_cycles;
 volatile uint8_t ad2s_initialized = 0U;
 volatile uint8_t ad2s_feedback_valid = 0U;
 volatile uint8_t ad2s_position_data_valid = 0U;
@@ -298,9 +300,8 @@ static float AD2S1210_PositionDeltaToMechanicalRPM(
        frame resets the difference baseline, never inventing a 1 ms delta.
        This is a scheduling budget, not a motor-speed aliasing guarantee. */
     if ((ad2s_dwt_ready == 0U) || (elapsed_cycles == 0U) ||
-        (elapsed_ms > APP_FEEDBACK_MAX_AGE_MS) ||
-        (elapsed_cycles > ((SystemCoreClock / 1000U) *
-                           APP_FEEDBACK_MAX_AGE_MS)))
+        (elapsed_ms > max_interval_ms) ||
+        (elapsed_cycles > max_interval_cycles))
     {
         ad2s_sample_gap_count++;
         return 0.0f;
@@ -598,7 +599,7 @@ static HAL_StatusTypeDef AD2S1210_ReadNormalHAL(uint8_t velocity_mode,
     return status;
 }
 
-void AD2S1210_Init(void)
+void AD2S1210_Init(uint32_t max_sample_ms)
 {
     GPIO_InitTypeDef gpio = {0};
     HAL_StatusTypeDef status;
@@ -607,6 +608,13 @@ void AD2S1210_Init(void)
     uint8_t diagnose_fault = 0xFFU;
     uint8_t recovery_clear_fault = 0xFFU;
     AD2S1210_FeedbackSnapshot empty_snapshot = {0};
+    const uint32_t cycles_per_ms = SystemCoreClock / 1000U;
+
+    ad2s_initialized = 0U;
+    if ((max_sample_ms == 0U) || (cycles_per_ms == 0U) ||
+        (max_sample_ms > UINT32_MAX / cycles_per_ms)) return;
+    max_interval_ms = max_sample_ms;
+    max_interval_cycles = cycles_per_ms * max_sample_ms;
 
     __HAL_RCC_GPIOB_CLK_ENABLE();
     __HAL_RCC_GPIOE_CLK_ENABLE();
@@ -626,7 +634,6 @@ void AD2S1210_Init(void)
     gpio.Pin = AD2S1210_SAMPLE_PIN | AD2S1210_A1_PIN;
     HAL_GPIO_Init(GPIOB, &gpio);
 
-    ad2s_initialized = 0U;
     ad2s_feedback_valid = 0U;
     ad2s_fault = 0xFFU;
     ad2s_fault_initial = 0xFFU;

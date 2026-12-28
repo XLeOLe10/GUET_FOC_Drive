@@ -608,3 +608,203 @@ dq sse -O0/-O2 PASS SHA256 3344b6443e7404c699889ee673b3df31a7b5d5aeed000f6dfc3bc
 dq x87 -O0/-O2 PASS SHA256 7bec7b95284fea088471230ebd1ac1de79b8f43059f86d33861f566bd56d2f67
 raw sse -O0/-O2 PASS SHA256 28a5aa1c8a1aa1bbc84646be92a20d8e30b190648db22451ad2b51dc64355b23
 raw x87 -O0/-O2 PASS SHA256 66c0fc54ee94d14c59e29b255cef6143f131aac8cb6de4c243b4fbea78d65277
+
+009.05 | HAL and Board peripheral ownership | baseline b59197436cfb346cf360c2fcc1ad701d762e895d + working tree
+FOC_test is separate. Existing local uvoptx renumbering and two uvprojx nBranchProt fields retained. Project additions: board_io.c and board_can.c for both targets.
+Source PASS. Board owns peripheral runtime calls. Core still owns CubeMX init/IRQ, App still uses CPU and RTOS functions. Axis and FOC pass borrowed duty results. No new queues or tasks.
+Only CommitDuty calls BoardPWM_WriteDuty. Only FastISR calls BoardSafety_SetOutputsEnabled. Command port can veto. BoardSafety_OnFaultLatched in axis_status.c updates RAM after shutdown and latch.
+Normal HAL CH4 and power starts can set MOE transiently. Bench uses CC4E only. StartTrigger -> runtime_started -> DMB -> StartUpdateIRQ. Check readiness after interruptible preparation.
+CubeMX 6.16.0 / FW_H7 V1.12.1: load FOC_T.ioc and generate in build/009-05-board-mx only. OK. Optional import diagnostics (ADC/RCC, RIF, RTOS, package metadata) remain.
+Compared 220 inputs (App, Core, Drivers, Middlewares, MDK-ARM, IOC, .mxproject). Direct MDK copy identical. Regenerated copy identical except uvprojx and uvoptx.
+Normalized XML identical ignoring whitespace/empty leaves and schema attribute namespace. No generated task, clock, peripheral, source list, define or profile changes.
+Compile-only PASS. ARMCC --cpu Cortex-M7.fp.dp --c99 --gnu -IApp/Board -IApp/Application -IApp/Algorithm -IApp/Common -IApp/Service -ICore/Inc -c tests/{rtos_policy_compile_checks,axis_status_compile_checks}.c
+Normal defaults and Bench (-DAXIS_COMMAND_BENCH_ENABLE=1 -DBOARD_POWER_STAGE_MODE=0), 4 objects. ARMCC 5.06u7 build 960.
+HOST PASS. GCC, deterministic CPU/HAL/RTOS stubs. Legacy Cygwin path warnings. Run the seven scripts under tests/ from Drive_V1. Telemetry format uses --source App/Service/telemetry_format.c --include App/Service from root.
+run-can-host.ps1
+CAN protocol HOST PASS: 135945 assertions
+HOST CAN protocol suite PASS
+run-can-service-host.ps1
+CAN service HOST: 216 scenarios PASS
+Total service assertions: 27154
+run-command-host.ps1
+PASS: 13 scenarios, 612 assertions; synthetic HOST limits only.
+PASS: open_foc.c compiles without HAL or register stubs
+PASS: 718 FOC command integration assertions; CPU register stubs only
+HOST command and FOC integration suites PASS
+run_command_bench_host.py
+PASS: 8 bench sequencer groups / 139 assertions; real command core, simulated port.
+PASS: 97 real command port assertions (BENCH=0); deterministic CPU stubs only
+PASS: 649 real command port assertions (BENCH=1); deterministic CPU stubs only
+PASS: 102 safety profile assertions; actual board_safety.c with CPU register stubs only
+PASS: 177 Board PWM checks, 8 HAL failure sites (Bench=0, power=1)
+PASS: 23 Board PWM checks, 1 HAL failure sites (Bench=1, power=0)
+PASS: 25 Board PWM checks, 2 HAL failure sites (Bench=0, power=0)
+PASS: 396 PWM runtime checks, 6 interrupted HAL writes and clean startup
+PROFILE PASS: default_normal
+PROFILE PASS: explicit_normal
+PROFILE PASS: normal_disabled
+PROFILE PASS: bench_disabled
+PROFILE PASS: bench_missing_power
+PROFILE PASS: bench_gpio
+PROFILE PASS: bench_always_on
+PROFILE PASS: invalid_bench_value
+PROFILE PASS: normal_always_on
+PASS: bench/port/safety suites + 9 profile cases; no hardware operation
+run_idle_hook_host.py
+PASS: production cadence / telemetry / stack probes and idle configuration
+PASS: normal idle hook, 157 checks, 11 actual hook scans
+PASS: normal direct scheduled telemetry, 40 checks, 2 UART calls, 1 successful, 3 dropped
+PASS: bench idle hook, 162 checks, 11 actual hook scans
+PASS: bench deferred scheduled telemetry, 72 checks, 4 UART calls, 3 successful, 12 dropped
+run_runtime_boot_host.py
+PASS: 3578 startup identity assertions (actual runtime block)
+PASS: startup call ordering; no board/entropy-quality/physical timing proof.
+PASS: 175 ready-loss diagnostic assertions (actual runtime block)
+PASS: 27 ready-loss pairing handoff assertions
+PASS: extracted ready-loss diagnostics; full FastISR/sensor/IRQ timing is not modeled.
+PASS: 229 feedback age pairing assertions (production arm/completion and PublishSnapshot)
+PASS: 771 task interval assertions (actual background gate, capture, publish and snapshot copy)
+PASS: 232 ADC phase diagnostic assertions (actual current_sense block)
+PASS: source-order checks: ADC feedback isolated from JDR; capture follows original fault/disarm. Full IRQ execution and physical disable timing are NOT modeled.
+PASS: Board peripheral boundary, PWM submission, trigger publication and normal enable owner
+PASS: 811 Bench task creation, startup, release and wait assertions (generated init and entries)
+PASS: 175 normal task creation, startup, release and wait assertions (generated init and entries)
+PASS: CubeMX task ownership, creation, publisher selection, worker release and ordinary CAN parking. External clock/OS blocking are modeled, not real RTOS timing or proof that every Until-OK physically blocks.
+PASS: 71269 Bench early-ADC processing assertions (actual runtime/feedback/GetRaw and math)
+PASS: 71269 normal late-ADC processing assertions (actual runtime/feedback/GetRaw and math)
+PASS: source order for Bench early ADC, Axis slow/fast, final permit, output, status and late reset. Not a complete FastISR or physical same-frame timing model.
+run_telemetry_format_host.py
+PASS: 9886809 assertions; 200005 independent snprintf comparisons; all capacity guards and failure buffers intact.
+
+Extra host comparison: same modes, same inputs, synthetic direct Axis at -O2 on GCC. Temporary build/009-05-b-ticks/compare.py SHA256 ee99add92f7dbf45ca865e5960c61c848fa6a4c7218e49490e81c434c15bc034
+16 fields/tick and ordered CCR write triplets using real BoardPWM_WriteDuty and TIM stubs. Current CommitDuty extracted from Runtime. Late case includes EndCycle veto.
+Reference b59197436cfb346cf360c2fcc1ad701d762e895d
+old dq-sse-O2 85000x16 3344b6443e7404c699889ee673b3df31a7b5d5aeed000f6dfc3bcb91ed44bfb7 CCR triplets 85003 88f2f7452690fb73b3e1df6721e265352db6a6d5f48abe627ba5f89a740b8ec0
+old raw-sse-O2 85000x16 28a5aa1c8a1aa1bbc84646be92a20d8e30b190648db22451ad2b51dc64355b23 CCR triplets 85003 687b451383d5b1b636738bda89b7d922ba45f048dfe94b5050ec770410ad3aa0
+old raw-late-sse-O2 85000x16 091a3d90f87de106dd76c7cd646cc5d1efe8bcac041d82c58f9af96475bae2b9 CCR triplets 85003 55379e42f0583740cd01e45feb59dd32f796b7af0b8a1b58fb8cf6706b3bb62f
+old dq-x87-O2 85000x16 7bec7b95284fea088471230ebd1ac1de79b8f43059f86d33861f566bd56d2f67 CCR triplets 85003 024144dafa74282d7f651dd591a6dd98aa13735a932f4904b696c7bd6c8b89ff
+old raw-x87-O2 85000x16 66c0fc54ee94d14c59e29b255cef6143f131aac8cb6de4c243b4fbea78d65277 CCR triplets 85003 f3e757fc80dafe9936ba50eff13b37c9d1e41b9cf086198e261dec38ffa88648
+old raw-late-x87-O2 85000x16 57d9151c14957faf70187690cb7fba5cda7508d7529233a2bac844971fa83476 CCR triplets 85003 6ae1a3ac0a805ba57425852b59596be8a0894136df61af7d23ef1fd94a1f623b
+new dq-sse-O2 85000x16 3344b6443e7404c699889ee673b3df31a7b5d5aeed000f6dfc3bcb91ed44bfb7 CCR triplets 85003 88f2f7452690fb73b3e1df6721e265352db6a6d5f48abe627ba5f89a740b8ec0
+new raw-sse-O2 85000x16 28a5aa1c8a1aa1bbc84646be92a20d8e30b190648db22451ad2b51dc64355b23 CCR triplets 85003 687b451383d5b1b636738bda89b7d922ba45f048dfe94b5050ec770410ad3aa0
+new raw-late-sse-O2 85000x16 091a3d90f87de106dd76c7cd646cc5d1efe8bcac041d82c58f9af96475bae2b9 CCR triplets 85003 55379e42f0583740cd01e45feb59dd32f796b7af0b8a1b58fb8cf6706b3bb62f
+new dq-x87-O2 85000x16 7bec7b95284fea088471230ebd1ac1de79b8f43059f86d33861f566bd56d2f67 CCR triplets 85003 024144dafa74282d7f651dd591a6dd98aa13735a932f4904b696c7bd6c8b89ff
+new raw-x87-O2 85000x16 66c0fc54ee94d14c59e29b255cef6143f131aac8cb6de4c243b4fbea78d65277 CCR triplets 85003 f3e757fc80dafe9936ba50eff13b37c9d1e41b9cf086198e261dec38ffa88648
+new raw-late-x87-O2 85000x16 57d9151c14957faf70187690cb7fba5cda7508d7529233a2bac844971fa83476 CCR triplets 85003 6ae1a3ac0a805ba57425852b59596be8a0894136df61af7d23ef1fd94a1f623b
+PASS field traces and CCR write streams match within each mode and scenario. Synthetic direct Axis inputs only, no hardware or entire ISR.
+Extra host sensor comparison: extracted ADC init/start, AD2S position delta and init prefix before GPIO. No change of core clock after initialization. Temporary build/009-05-b-sensors/run.py.
+Host source extraction, no hardware. GCC -std=c99 -Wall -Wextra -Werror -pedantic -O2. Fatal modeled by longjmp; driver init prefix stops before first GPIO operation.
+runner sha256-LF 788ab10de50da77e8379f09b054e6f40131169b04d8539f2ecd29f5bf354fadf
+b591974-default PASS ADC=19 AD2S=5880 init-prefix=0 trace-sha256-LF a763e09fdb95a7d6445b9681652d281404c2383ee3ffcd161f50f08b38d2ba34
+b591974-bench PASS ADC=19 AD2S=5880 init-prefix=0 trace-sha256-LF a763e09fdb95a7d6445b9681652d281404c2383ee3ffcd161f50f08b38d2ba34
+work-default PASS ADC=19 AD2S=5880 init-prefix=9 trace-sha256-LF a763e09fdb95a7d6445b9681652d281404c2383ee3ffcd161f50f08b38d2ba34
+work-bench PASS ADC=19 AD2S=5880 init-prefix=9 trace-sha256-LF a763e09fdb95a7d6445b9681652d281404c2383ee3ffcd161f50f08b38d2ba34
+PASS identical ADC and AD2S traces. ADC=1 success + 6 sites x 3 non-OK statuses. AD2S=3 fixed clocks x 5 ms x 7 cycle deltas x 4 rollover combinations x 2 DWT states x 7 position deltas; includes recovery. New-only init-prefix checks include zero budget, zero cycles/ms, product bounds. Dynamic core clock changes excluded.
+
+UV4 -r MDK-ARM/FOC_T.uvprojx -t <target> -j0 in separate build/009-05-board-mdk and build/009-05-board-mx. Bench -O1 for app_runtime, can_link and board_can. Normal -O0.
+Linker direct [Calls] graph only. Unresolved calls, IRQ nesting and context excluded. No direct RTOS path from TIM1_UP_IRQHandler.
+16 KiB heap_4 minus 11264 B dynamic stack payload, three 8 B stack headers, three 104 B TCB allocations, 8 B tail and 8/0 B alignment loss. Idle/Timer static.
+Hardware NOT_RUN. No flash, debug or power operation. Physical timing, PWM, shutdown, heap/stack high water and 008.17 resolver gap remain unverified.
+SHA256 of relevant inputs including pre-existing local MDK settings:
+b85d496f6a5a59fa6b3c7c6dfdffffddfa4a60e4ef2e1becf32b31d492323508  App/Algorithm/open_foc.c
+2cd12546cdf4df43c0a6589d1e9e62712a4eb743661c6acb06b86a71bfef4a55  App/Algorithm/open_foc.h
+dc328bc73ae4d0ca01f343935ad346fd8ba0d056b93141d966391cfe7add138f  App/Application/app_runtime.c
+d60fbe342f6608e6766f3cddb25ff3e5e638d07988b55adffe26a3161e40dc7b  App/Application/app_runtime.h
+322c59f53e7e27c02330845028b7954c279967f76344b0fef494bf2e5fb0c5b8  App/Application/axis_command.c
+9e398917f478912e157d73aa0822412f38dc2b1efbc2bd2417e0ac2b22fcc2b7  App/Application/axis_state_machine.c
+38a2938e8695c229a894d67a6086a8c96b8438829dc9caf706a2b334000d97d1  App/Application/axis_state_machine.h
+c38d0a9f929305552bbfbdcdc6b8e1f19ebd6083ecb44b36e0902873986c4dc5  App/Application/axis_status.c
+8792847bbec6d349ea1c4fa1f01864447a59d80671d6f996edc3c479878af634  App/Application/axis_status.h
+562fef4b83b54a6a28e9948f45b018e33e2d47d2ea66db238d2f7251fc27f750  App/Board/ad2s1210.c
+386af957c34996d3bd76bfeb225e54df2a0c7561946822dc2da89f762a0f1ac4  App/Board/ad2s1210.h
+0b6582ed68bd71a13fbc6d6e159d3b9a73031c54e92c70c023aa50226e6d4ede  App/Board/board_can.c
+fcd359375d6e8430d81a35f64c1afd8218ee3a0c6b8cec133fc17bdb81c6e1fc  App/Board/board_can.h
+d92ac16b15cd4fc647cecec80fc2c84721b7cdfdc34eb449c8cfc4e913682c81  App/Board/board_io.c
+ded22f90472653c551d6f5f85afade1e0d07005d1bd5f4a71143aa96992bb89c  App/Board/board_io.h
+8ae0387378596f2540529f4b8b5b9350a0518c8297155b8b92f04f02dae099a1  App/Board/board_pwm.c
+822365d7ea2c8dd8d6e344126113d217e3e2d4f22da096776ec01ecfafb65efb  App/Board/board_pwm.h
+365548292d49210b73369f00e140e51c973fa5ffbc790b18d919f003a5b0864c  App/Board/board_safety.c
+d62ab4cb7ccf9ce3670994cd859fe41a4f0df7ed163e487852a329ee2d69855b  App/Board/board_safety.h
+7c9270f5e3113e1b69c2d51ebdcebffc4da4a159be231cc615a9b4bab7facef5  App/Board/current_sense.c
+3e2a64ff1ad4f51a68b47bbea6785637756b3c7da0bb30b5c3a30d3d15795723  App/Board/current_sense.h
+7a6bf49dc30ba0f1b08f22c686ae737d01859c3c1419147d02c2e30d635820b4  App/Service/can_link.c
+398e36775269bcdd2c026ff0c9c4e91f479b9e56b6b58c14f9909b1d7f00c0f4  Core/Src/freertos.c
+c905a820f9204168638033f1339e548dc2b457a334e537f2f17f296c7a023a97  FOC_T.ioc
+a87a40d2f40c93e51c534cccfb5d231909951b045f31b0fc539fe4b6c3d812c5  MDK-ARM/FOC_T.uvoptx
+393726a999a666f5088822bd60404e4a1f731f544ff33ae8a837757c4b9852c5  MDK-ARM/FOC_T.uvprojx
+0b9e59f0e02857af921f2c53b60ddf163f3e2d83feecd06828e5efff4cb32473  tests/axis_command_port_host.c
+0c5a722adde2054024fdbd936d87b9b006440ca653ca05b5a8b81d26f20b12df  tests/axis_status_compile_checks.c
+96309f7e4fbc5f162fcaf8375b60f05b1a4cff71cfa282748c34e68e549b1bd1  tests/board_pwm_host.c
+7d6ac66770a95c8793f540c7e4e0bf8191bd10cee802af0053f3a78654afa643  tests/host_stubs/tim.h
+fd207bfe75ea1bc49c94354d3a2cb402018c9af9327c1c43ea79b307e99a8dbe  tests/open_foc_command_host.c
+1533a89a2e29ed875c8d069f11442b6b3509dbc104e2ca7500760b183af13c8b  tests/rtos_policy_compile_checks.c
+544f2eb70376a99d7119f9e001e6f624400fb516e58ac7ed474e530ce9fb13ea  tests/run-can-service-host.ps1
+8f9bd08616707397364f67c01003a5e613e84fa91a50ac3237c1cd5946977fcc  tests/run-command-host.ps1
+311cf75195316254756c2ecea1ce90643821589d50d07dac7d00d63470324036  tests/run_command_bench_host.py
+006563b4131479533598a938c1ee0e79231d884fdb91d50d74bcb5a8815b2be0  tests/run_idle_hook_host.py
+b0704675bd0fa99647658d8594194aa6f7cbbdfc9ce946c0b6feadb1d903d56a  tests/run_runtime_boot_host.py
+d84055087e8905230c5104313ab0df85a1bace96c7e18cc420db66e1f44c2668  tests/safety_profile_host.c
+1f9a1ad80f84edf19a53fc2776d47da287b5eef56abd3f987dfb7365c9936c95  tests/test_idle_hook_host.c
+
+FOC_T
+009-05-board-mdk compiled 71 C, 1 ASM. Program Size: Code=60096 RO-data=996 RW-data=752 ZI-data=25056 0 errors, 0 warnings.
+009-05-board-mx compiled 71 C, 1 ASM. Program Size: Code=60096 RO-data=996 RW-data=752 ZI-data=25056 0 errors, 0 warnings.
+Keil direct IRQ reachability: 97 symbols, no RTOS call. StartCanTask calls only WaitForStartup and BoardSafety_Fatal. No CanLink_Poll or AppRuntime_CanStep.
+Estimated post-thread heap bytes: 4768
+Idle_TCB 0x24000e14 Data 92 cmsis_os2.o(.bss)
+Idle_Stack 0x24000e70 Data 512 cmsis_os2.o(.bss)
+Timer_TCB 0x24001070 Data 92 cmsis_os2.o(.bss)
+Timer_Stack 0x240010cc Data 1024 cmsis_os2.o(.bss)
+ucHeap 0x240014cc Data 16384 heap_4.o(.bss)
+STACK 0x240054d0 Section 4096 startup_stm32h750xx.o(STACK)
+__initial_sp 0x240064d0 Data 0 startup_stm32h750xx.o(STACK)
+Load Region LR_IROM1 (Base: 0x08000000, Size: 0x0000f194, Max: 0x00020000, ABSOLUTE, COMPRESSED[0x0000ef0c])
+Execution Region ER_IROM1 (Exec base: 0x08000000, Load base: 0x08000000, Size: 0x0000eea4, Max: 0x00020000, ABSOLUTE)
+Execution Region RW_IRAM1 (Exec base: 0x20000000, Load base: 0x0800eea4, Size: 0x00000000, Max: 0x00020000, ABSOLUTE)
+Execution Region RW_IRAM2 (Exec base: 0x24000000, Load base: 0x0800eea4, Size: 0x000064d0, Max: 0x00080000, ABSOLUTE, COMPRESSED[0x00000068])
+Total RW Size (RW Data + ZI Data) 25808 ( 25.20kB)
+Total ROM Size (Code + RO Data + RW Data) 61196 ( 59.76kB)
+StartAppTask max static depth 216 B
+StartAxisTask max static depth 184 B
+StartCanTask max static depth 120 B
+TIM1_UP_IRQHandler max static depth 264 B
+AppRuntime_FastISR max static depth 232 B
+prvIdleTask max static depth 104 B
+prvTimerTask max static depth 280 B
+1aea58ad80bdd5787d9a3681bcc3c1838745961442622b3772840d5ecde4930c  FOC_T.hex (identical after regeneration)
+06de2db7d8a00482e50d14fff39819ca82ef587977072eb1fa726225cb3fc4d3  FOC_T.axf
+0a4e1e825ee42a2edca865d453b8e74afec34b0ef8c969246faacf9424d5a212  FOC_T.map
+
+FOC_T_CommandBench
+009-05-board-mdk compiled 71 C, 1 ASM. Program Size: Code=69352 RO-data=1020 RW-data=976 ZI-data=25408 0 errors, 0 warnings.
+009-05-board-mx compiled 71 C, 1 ASM. Program Size: Code=69352 RO-data=1020 RW-data=976 ZI-data=25408 0 errors, 0 warnings.
+Keil direct IRQ reachability: 109 symbols, no RTOS call. StartCanTask -> AppRuntime_CanStep -> CanLink_Poll.
+Estimated post-thread heap bytes: 4776
+Idle_TCB 0x24001058 Data 92 cmsis_os2.o(.bss)
+Idle_Stack 0x240010b4 Data 512 cmsis_os2.o(.bss)
+Timer_TCB 0x240012b4 Data 92 cmsis_os2.o(.bss)
+Timer_Stack 0x24001310 Data 1024 cmsis_os2.o(.bss)
+ucHeap 0x24001710 Data 16384 heap_4.o(.bss)
+STACK 0x24005710 Section 4096 startup_stm32h750xx.o(STACK)
+__initial_sp 0x24006710 Data 0 startup_stm32h750xx.o(STACK)
+Load Region LR_IROM1 (Base: 0x08000000, Size: 0x000116b4, Max: 0x00020000, ABSOLUTE, COMPRESSED[0x00011360])
+Execution Region ER_IROM1 (Exec base: 0x08000000, Load base: 0x08000000, Size: 0x000112e4, Max: 0x00020000, ABSOLUTE)
+Execution Region RW_IRAM1 (Exec base: 0x20000000, Load base: 0x080112e4, Size: 0x00000000, Max: 0x00020000, ABSOLUTE)
+Execution Region RW_IRAM2 (Exec base: 0x24000000, Load base: 0x080112e4, Size: 0x00006710, Max: 0x00080000, ABSOLUTE, COMPRESSED[0x0000007c])
+Total RW Size (RW Data + ZI Data) 26384 ( 25.77kB)
+Total ROM Size (Code + RO Data + RW Data) 70496 ( 68.84kB)
+StartAppTask max static depth 264 B
+StartAxisTask max static depth 120 B
+StartCanTask max static depth 340 B
+TIM1_UP_IRQHandler max static depth 288 B
+AppRuntime_FastISR max static depth 256 B
+prvIdleTask max static depth 176 B
+prvTimerTask max static depth 280 B
+46a35c518e1551dec07d2bc012953bf039541a0a78a6ad69864835e5a57d7d06  FOC_T_CommandBench.hex (identical after regeneration)
+5c12b07e55c92742a1eff1421d4a8efea47e5ce87bcdc41ff68809207960c51a  FOC_T_CommandBench.axf
+97266dfc439d08cdd2201674282ce512c582c7f15c9ae8097769933e3fcba1bc  FOC_T_CommandBench.map
+
+009.05 | Header contract comments after verification
+Compared both final headers with the direct and regenerated build inputs. Only function documentation changed, all non-comment source lines identical. No firmware change or rebuild. Other 218 direct build inputs still byte-identical. SHA256 of final commented headers:
+e44ab893932f766ffa351bd2afdb21555a28e97c719abb2659be8f607e279e0f  App/Application/app_runtime.h
+464643f9c17eafb778041b38be0d54b9b0ef34d94832b5b69b35f8db23d25102  App/Board/board_safety.h

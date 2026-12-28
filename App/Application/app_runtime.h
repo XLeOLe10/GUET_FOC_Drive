@@ -2,6 +2,7 @@
 #define APP_RUNTIME_H
 #include <stdint.h>
 #include "board_config.h"
+#include "board_io.h"
 
 #if AXIS_COMMAND_BENCH_ENABLE
 /* One frozen real-gap event. All durations are elapsed time including IRQs.
@@ -25,7 +26,9 @@ typedef struct {
 } AppGapTrace;
 extern volatile AppGapTrace app_gap_trace;
 extern volatile uint32_t app_stack_probe_enabled;
-/* Idle hook only. Attempts at most one pending Bench telemetry frame. */
+/* Bench Idle hook only, no input or return. Consume at most one queued
+ * sample. Count a drop on stale/busy/failure, release the slot after checking
+ * for preemption. On success the USART1 IRQ borrows the buffer until ready. */
 void AppRuntime_ServiceIdleTelemetry(void);
 
 #define APP_READY_LOSS_POSITION  (1UL << 0)
@@ -85,17 +88,30 @@ extern volatile AppTaskIntervalTrace app_task_interval_trace;
 #define APP_BOOT_STATE_NOT_READY 0U
 #define APP_BOOT_STATE_VALID     1U
 #define APP_BOOT_STATE_FAILED    2U
-#define APP_BOOT_ERROR_CONFIG    (1UL << 0)
-#define APP_BOOT_ERROR_CLOCK     (1UL << 1)
-#define APP_BOOT_ERROR_SEED      (1UL << 2)
-#define APP_BOOT_ERROR_TIMEOUT   (1UL << 3)
-#define APP_BOOT_ERROR_HAL       (1UL << 4)
+#define APP_BOOT_ERROR_CONFIG    BOARD_RNG_ERROR_CONFIG
+#define APP_BOOT_ERROR_CLOCK     BOARD_RNG_ERROR_CLOCK
+#define APP_BOOT_ERROR_SEED      BOARD_RNG_ERROR_SEED
+#define APP_BOOT_ERROR_TIMEOUT   BOARD_RNG_ERROR_TIMEOUT
+#define APP_BOOT_ERROR_HAL       BOARD_RNG_ERROR_HAL
 #define APP_BOOT_ERROR_REPEAT    (1UL << 5)
 #define APP_BOOT_ERROR_ZERO      (1UL << 6)
 extern volatile uint32_t app_boot_identity_state;
 extern volatile uint32_t app_boot_error_flags;
 uint32_t AppRuntime_GetBootIdentity(uint32_t words[4]);
 
+/* Core entry points below have no arguments or return values. Peripheral
+ * effects go through Board. Only FastISR may request normal enable.
+ * Init once after MX init: hold gates off, attempt boot identity, configure
+ * ADC and resolver, initialize Axis and commit neutral. Failed identity is
+ * diagnostic. Failed sensor initialization is fatal.
+ * TaskStart once after scheduler start: validate kernel state, initialize
+ * Bench CAN, arm ADC/CH4, publish readiness before TIM1 IRQ. Invalid kernel
+ * or failed sampling startup is fatal. No power permission is issued.
+ * ResolverStep publishes SPI feedback. AxisStep updates approval with IRQs
+ * masked, prepares PWM after calibration, submits or queues telemetry and
+ * counts drops. CanStep polls one Bench transaction step, never drives PWM.
+ * FastISR owns live control and CCR submission, reads ADC and the resolver
+ * snapshot, and rechecks permission under PRIMASK. Veto removes enable. */
 void AppRuntime_Init(void);           /* main, before scheduler */
 void AppRuntime_TaskStart(void);      /* appTask, once */
 void AppRuntime_ResolverStep(void);   /* appTask, scheduled acquisition */

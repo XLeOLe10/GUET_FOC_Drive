@@ -167,6 +167,10 @@ static void test_telemetry(void)
     CHECK(APP_TELEMETRY_PERIOD_MS == 5U);
     CHECK(current_telemetry_tx_count == 0U && current_telemetry_drop_count == 0U);
     huart1.gState = HAL_UART_STATE_READY;
+    CHECK(BoardIO_GetTickMs() == mock_tick);
+    CHECK(BoardIO_UartTransmitIT(NULL, 1U) == 0U);
+    CHECK(BoardIO_UartTransmitIT(telemetry_buffer, 0U) == 0U);
+    CHECK(uart_calls == 0U);
     sample(1.0f, 2.0f, 4U); /* one tick too early */
     CHECK(format_calls == 0U && uart_calls == 0U);
     sample(12.5f, -3.0f, 5U);

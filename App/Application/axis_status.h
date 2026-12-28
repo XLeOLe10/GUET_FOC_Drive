@@ -50,7 +50,6 @@ enum {
 extern volatile uint32_t axis_status_word;
 /* Writers hold the existing PRIMASK section; no HAL/RTOS or allocation here.
  * Normal publisher: TIM1, AFTER BoardSafety_SetOutputsEnabled.
- * Fault publisher: BoardSafety_LatchFault, AFTER hardware disable/latch. */
+ * Fault observer: BoardSafety_OnFaultLatched, AFTER hardware disable/latch. */
 void AxisStatus_Publish(uint32_t enabled, uint32_t aligning, uint32_t inhibits);
-void AxisStatus_LatchFault(void);
 #endif

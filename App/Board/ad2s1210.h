@@ -49,7 +49,11 @@ void AD2S1210_ArmAgeTrace(const AD2S1210_FeedbackSnapshot *source,
 void AD2S1210_GetSnapshot(AD2S1210_FeedbackSnapshot *snapshot);
 
 
-void AD2S1210_Init(void);
+/* Runtime once before scheduling. max_sample_ms is the inclusive interval
+ * for velocity estimation at the fixed core clock. Zero or cycle overflow
+ * fails initialization. No return value, check AD2S1210_IsInitialized().
+ * Owns resolver state, SPI1, control GPIO and DWT setup until appTask starts. */
+void AD2S1210_Init(uint32_t max_sample_ms);
 /* Serialized acquisition: Init before scheduling, then only appTask. */
 void AD2S1210_Sample(void);
 void AD2S1210_Run_1kHz(void);

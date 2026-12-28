@@ -1,4 +1,5 @@
 #include "axis_command.h"
+#include "board_io.h"
 #include "main.h"
 #include "board_safety.h"
 #include "cmsis_os.h"
@@ -139,7 +140,7 @@ void AxisCommandPort_Init(void)
     active_time.command_seq = 0U;
     expired_through_seq = 0U;
 #endif
-    PublishDiagnostics(HAL_GetTick());
+    PublishDiagnostics(BoardIO_GetTickMs());
 }
 
 uint32_t AxisCommandPort_CheckTargets(float speed_target_rpm, float iq_limit_a)
@@ -158,12 +159,12 @@ uint32_t AxisCommandPort_Submit(const AxisCommandFrame *request, uint32_t *seq)
         return AXIS_CMD_INVALID;
     /* Caller owns request: no DMA/debugger is permitted to change it in place. */
     local = *request;
-    result = AxisCommand_Validate(&command_limits, &local, HAL_GetTick());
+    result = AxisCommand_Validate(&command_limits, &local, BoardIO_GetTickMs());
     if (result != AXIS_CMD_OK) return result;
     saved = __get_PRIMASK();
     __disable_irq();
     started = DWT->CYCCNT;
-    result = AxisCommand_PublishValidated(&command_core, &local, HAL_GetTick(),
+    result = AxisCommand_PublishValidated(&command_core, &local, BoardIO_GetTickMs(),
                                           board_fault_mask, seq);
 #if AXIS_COMMAND_BENCH_ENABLE
     if (result == AXIS_CMD_OK) pending_time.command_seq = 0U;
@@ -186,7 +187,7 @@ uint32_t AxisCommandPort_SubmitTimed(const AxisCommandFrame *request,
     if ((origin_tick > 0xFFFFU) || (lifetime_ticks == 0U) ||
         (lifetime_ticks > 31250U)) return AXIS_CMD_INVALID;
     local = *request;
-    now = HAL_GetTick();
+    now = BoardIO_GetTickMs();
     lifetime_ms = (lifetime_ticks * 32U + 999U) / 1000U;
     /* Only an auxiliary validity window for the unchanged core. The original
      * SOF + hardware lifetime below is checked at publish and every ISR gate. */
@@ -202,7 +203,7 @@ uint32_t AxisCommandPort_SubmitTimed(const AxisCommandFrame *request,
     if (CanLink_LeaseValid(origin_tick, lifetime_ticks) == 0U)
         result = AXIS_CMD_EXPIRED;
     else
-        result = AxisCommand_PublishValidated(&command_core, &local, HAL_GetTick(),
+        result = AxisCommand_PublishValidated(&command_core, &local, BoardIO_GetTickMs(),
                                               board_fault_mask, seq);
     if (result == AXIS_CMD_OK)
     {
@@ -317,7 +318,7 @@ void AxisCommandPort_RejectActive(uint32_t reason)
     pending_time.command_seq = 0U;
     active_time.command_seq = 0U;
 #endif
-    PublishDiagnostics(HAL_GetTick());
+    PublishDiagnostics(BoardIO_GetTickMs());
 }
 
 
@@ -338,7 +339,7 @@ uint32_t AxisCommandPort_GetSnapshot(AxisCommandSnapshot *snapshot)
     snapshot->result = command_core.result;
     snapshot->cancelled_seq = command_core.cancelled_seq;
     snapshot->stop_applied_ticket = command_core.stop_applied_ticket;
-    snapshot->permit = CurrentPermit(HAL_GetTick());
+    snapshot->permit = CurrentPermit(BoardIO_GetTickMs());
     Unlock(saved, started);
     return AXIS_CMD_OK;
 }

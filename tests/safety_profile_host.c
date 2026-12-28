@@ -33,7 +33,7 @@ void HAL_GPIO_Init(GPIO_TypeDef *gpio, const GPIO_InitTypeDef *pin)
     }
 }
 
-void AxisStatus_LatchFault(void)
+void BoardSafety_OnFaultLatched(void)
 {
     status_fault_calls++;
     CHECK(board_output_enabled == 0U);

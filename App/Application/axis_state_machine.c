@@ -24,7 +24,7 @@ static volatile AxisStateMachine axis;
 static volatile AxisProgress progress;
 static uint8_t executing; /* TIM1 only, never inferred from Watch mirrors. */
 
-void AxisMachine_Init(void)
+const FOC_PhaseDuty *AxisMachine_Init(void)
 {
     axis.current = AXIS_STATE_BOOT;
     axis.previous = AXIS_STATE_BOOT;
@@ -35,7 +35,7 @@ void AxisMachine_Init(void)
     progress.calibrated = 0U;
     progress.fault_latched = 0U;
     executing = 0U;
-    OpenFOC_Init();
+    return OpenFOC_Init();
 }
 
 void AxisMachine_TaskStep(void)
@@ -80,9 +80,10 @@ uint8_t AxisMachine_IsAligning(void)
     return (uint8_t)(executing && (progress.alignment_ticks < axis.align_until));
 }
 
-void AxisMachine_Disarm(uint8_t calibrated, uint32_t faults)
+const FOC_PhaseDuty *AxisMachine_Disarm(uint8_t calibrated, uint32_t faults)
 {
-    if (executing != 0U) OpenFOC_Stop();
+    const FOC_PhaseDuty *duty = NULL;
+    if (executing != 0U) duty = OpenFOC_Stop();
     else OpenFOC_ApplyCommand(NULL);
     executing = 0U;
     progress.requested_epoch = 0U;
@@ -90,32 +91,34 @@ void AxisMachine_Disarm(uint8_t calibrated, uint32_t faults)
     progress.calibrated = calibrated;
     if (faults != 0U) progress.fault_latched = 1U;
     OpenFOC_MirrorAxis(0U, 0U);
+    return duty;
 }
 
-void AxisMachine_BeginCycle(const AxisCommandFrame *frame, uint8_t calibrated,
-                            uint32_t faults)
+const FOC_PhaseDuty *AxisMachine_BeginCycle(const AxisCommandFrame *frame, uint8_t calibrated,
+                                            uint32_t faults)
 {
+    const FOC_PhaseDuty *duty = NULL;
     if ((faults != 0U) || (progress.fault_latched != 0U) ||
         (calibrated == 0U) || (frame == NULL) || (frame->run_epoch == 0U))
     {
-        AxisMachine_Disarm(calibrated, faults);
-        return;
+        return AxisMachine_Disarm(calibrated, faults);
     }
 
     /* The command port advances run_epoch on revocation, never reuses it.
      * Only START can open a request. UPDATE may refresh that same run. */
     if (progress.requested_epoch != frame->run_epoch)
     {
-        AxisMachine_Disarm(calibrated, 0U);
-        if (frame->opcode != AXIS_CMD_START) return;
+        duty = AxisMachine_Disarm(calibrated, 0U);
+        if (frame->opcode != AXIS_CMD_START) return duty;
         progress.requested_epoch = frame->run_epoch;
     }
-    if (axis.approved_epoch != frame->run_epoch) return;
+    if (axis.approved_epoch != frame->run_epoch) return duty;
 
     /* Consume the live validated frame, never an old task-side copy. */
     OpenFOC_ApplyCommand(frame);
     executing = 1U;
     OpenFOC_MirrorAxis(1U, AxisMachine_IsAligning());
+    return duty;
 }
 
 void AxisMachine_RunSlow(void)
@@ -142,20 +145,20 @@ void AxisMachine_RunSlow(void)
     OpenFOC_Ramp_1ms();
 }
 
-void AxisMachine_RunFast(void)
+const FOC_PhaseDuty *AxisMachine_RunFast(void)
 {
     OpenFOC_EnforceCommandLimit();
     if (executing != 0U)
-        OpenFOC_Run_20kHz(AxisMachine_IsAligning());
-    else
-        OpenFOC_WriteNeutral();
+        return OpenFOC_Run_20kHz(AxisMachine_IsAligning());
+    return OpenFOC_NeutralDuty();
 }
 
 /* The board has already applied the final veto. Cancel pending requests too. */
-void AxisMachine_EndCycle(uint8_t permit, uint8_t calibrated, uint32_t faults)
+const FOC_PhaseDuty *AxisMachine_EndCycle(uint8_t permit, uint8_t calibrated, uint32_t faults)
 {
     progress.calibrated = calibrated;
     if (((permit == 0U || calibrated == 0U) && (progress.requested_epoch != 0U)) ||
         ((faults != 0U) && (progress.fault_latched == 0U)))
-        AxisMachine_Disarm(calibrated, faults);
+        return AxisMachine_Disarm(calibrated, faults);
+    return NULL;
 }

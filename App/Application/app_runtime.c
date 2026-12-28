@@ -1,6 +1,6 @@
 #include "main.h"
 #include "app_runtime.h"
-#include "rng.h"
+#include "board_io.h"
 #include "app_policy.h"
 #include "axis_status.h"
 #include "axis_state_machine.h"
@@ -16,8 +16,7 @@
 #include "foc_config.h"
 #include "ad2s1210.h"
 #include "open_foc.h"
-#include "tim.h"
-#include "usart.h"
+#include "board_pwm.h"
 #include "FreeRTOS.h"
 #include "task.h"
 #include "cmsis_os.h"
@@ -62,38 +61,11 @@ static uint32_t boot_identity_words[4];
 volatile uint32_t app_boot_identity_state = APP_BOOT_STATE_NOT_READY;
 volatile uint32_t app_boot_error_flags;
 
-/* Only the startup context reads RNG. No other reader/IRQ may consume DR.
- * HAL H750 lacks the CONDRST-path seed checks, so inspect current AND sticky
- * error bits before/after each word; never clear them or substitute entropy. */
-static uint32_t BootRngStatusErrors(void)
-{
-    uint32_t sr = hrng.Instance->SR;
-    uint32_t errors = 0U;
-    if ((sr & (RNG_SR_CECS | RNG_SR_CEIS)) != 0U)
-        errors |= APP_BOOT_ERROR_CLOCK;
-    if ((sr & (RNG_SR_SECS | RNG_SR_SEIS)) != 0U)
-        errors |= APP_BOOT_ERROR_SEED;
-    return errors;
-}
-
+/* InitBootIdentity only, pre-scheduler. Read one candidate through Board
+ * into a private word. On 0, discard it and retain diagnostic errors. */
 static uint32_t ReadBootWord(uint32_t *word)
 {
-    uint32_t errors = BootRngStatusErrors();
-    HAL_StatusTypeDef result;
-    if (errors != 0U)
-    {
-        app_boot_error_flags |= errors;
-        return 0U;
-    }
-    /* HAL timeout uses the live TIM7 tick (>2 ms), NOT a hard independent
-     * watchdog. Caller is pre-scheduler with interrupts enabled; no retries. */
-    result = HAL_RNG_GenerateRandomNumber(&hrng, word);
-    errors = BootRngStatusErrors();
-    if ((hrng.ErrorCode & HAL_RNG_ERROR_TIMEOUT) != 0U)
-        errors |= APP_BOOT_ERROR_TIMEOUT;
-    if ((result != HAL_OK) || (hrng.State != HAL_RNG_STATE_READY) ||
-        (hrng.ErrorCode != HAL_RNG_ERROR_NONE))
-        errors |= APP_BOOT_ERROR_HAL;
+    uint32_t errors = BoardIO_RngReadWord(word);
     /* RM0433 34.3.5 recommends rejecting zero after DR reads as well,
      * covering a seed/DRDY race even when status sampling missed it. */
     if ((errors == 0U) && (*word == 0U)) errors |= APP_BOOT_ERROR_ZERO;
@@ -101,6 +73,9 @@ static uint32_t ReadBootWord(uint32_t *word)
     return (errors == 0U) ? 1U : 0U;
 }
 
+/* AppRuntime_Init only, once before scheduling, no arguments or return.
+ * Board owns RNG reads. Publish all four validated words together or latch
+ * FAILED with no partial identity. No control permission or output writes. */
 static void InitBootIdentity(void)
 {
     uint32_t candidate[4];
@@ -110,16 +85,7 @@ static void InitBootIdentity(void)
     boot_identity_attempted = 1U;
     /* Failure is sticky for this boot. Private words remain zero until the
      * whole candidate is validated. No control permission is touched. */
-    if ((hrng.Instance != RNG) || (hrng.State != HAL_RNG_STATE_READY) ||
-        (hrng.ErrorCode != HAL_RNG_ERROR_NONE) ||
-        (hrng.Init.ClockErrorDetection != RNG_CED_ENABLE) ||
-        (__get_PRIMASK() != 0U) || (__get_IPSR() != 0U))
-    {
-        app_boot_error_flags |= APP_BOOT_ERROR_CONFIG;
-        goto failed;
-    }
-    if (((hrng.Instance->CR & RNG_CR_RNGEN) == 0U) ||
-        ((hrng.Instance->CR & (RNG_CR_CED | RNG_CR_IE)) != 0U))
+    if (BoardIO_RngReady() == 0U)
     {
         app_boot_error_flags |= APP_BOOT_ERROR_CONFIG;
         goto failed;
@@ -417,33 +383,14 @@ static const CanLinkProviders can_providers = {
 #endif
 
 #if (BOARD_POWER_STAGE_MODE != BOARD_POWER_STAGE_DISABLED)
+/* axisTask only after calibration, no arguments or return. Board prepares
+ * PWM/AF with EN inactive outside the mask. Publish readiness to TIM1 only
+ * after checking faults under PRIMASK. Reassert shutdown if interrupted. */
 static void PreparePowerPWM(void)
 {
-    GPIO_InitTypeDef pin = {0};
     uint32_t saved;
     uint32_t started;
-    /* Gate EN is still inactive: only TIM1 can enable it, after prepared=1.
-     * HAL startup calls are deliberately outside the PRIMASK section. */
-    if ((HAL_TIM_PWM_Start(&htim1, TIM_CHANNEL_1) != HAL_OK) ||
-        (HAL_TIMEx_PWMN_Start(&htim1, TIM_CHANNEL_1) != HAL_OK) ||
-        (HAL_TIM_PWM_Start(&htim1, TIM_CHANNEL_2) != HAL_OK) ||
-        (HAL_TIMEx_PWMN_Start(&htim1, TIM_CHANNEL_2) != HAL_OK) ||
-        (HAL_TIM_PWM_Start(&htim1, TIM_CHANNEL_3) != HAL_OK) ||
-        (HAL_TIMEx_PWMN_Start(&htim1, TIM_CHANNEL_3) != HAL_OK))
-    {
-        BoardSafety_Fatal(BOARD_FAULT_HAL);
-    }
-    BoardSafety_DisableOutputs();
-    pin.Mode = GPIO_MODE_AF_PP;
-    pin.Pull = GPIO_NOPULL;
-    pin.Speed = GPIO_SPEED_FREQ_LOW;
-    pin.Alternate = GPIO_AF1_TIM1;
-    pin.Pin = GPIO_PIN_8 | GPIO_PIN_9 | GPIO_PIN_10;
-    HAL_GPIO_Init(GPIOA, &pin);
-    pin.Pin = GPIO_PIN_1;
-    HAL_GPIO_Init(GPIOB, &pin);
-    pin.Pin = GPIO_PIN_8 | GPIO_PIN_10;
-    HAL_GPIO_Init(GPIOE, &pin);
+    BoardPWM_PreparePower();
 
     saved = __get_PRIMASK();
     __disable_irq();
@@ -473,6 +420,9 @@ static volatile uint32_t telemetry_pending_tick;
 static volatile float telemetry_pending_reference;
 static volatile float telemetry_pending_feedback;
 
+/* Bench axisTask, once per due tick. Input is the current uint32_t ms tick.
+ * No return. Snapshot RPM under PRIMASK or count a drop. Board readiness
+ * is read only. A queued slot remains reserved until Idle releases it. */
 static void QueueTelemetry(uint32_t now)
 {
     uint32_t saved;
@@ -485,7 +435,7 @@ static void QueueTelemetry(uint32_t now)
         current_telemetry_drop_count++;
         return;
     }
-    if (huart1.gState != HAL_UART_STATE_READY)
+    if (BoardIO_UartReady() == 0U)
     {
         current_telemetry_drop_count++;
         return;
@@ -502,15 +452,14 @@ static void QueueTelemetry(uint32_t now)
     __set_PRIMASK(saved);
 }
 
-/* Idle is the only UART submitter. The transmit IRQ owns telemetry_buffer
- * until gState returns to READY, independently of the pending sample slot. */
+/* The USART1 IRQ borrows telemetry_buffer until the board reports ready. */
 void AppRuntime_ServiceIdleTelemetry(void)
 {
     size_t length = 0U;
     if (telemetry_pending == TELEMETRY_SLOT_FREE) return;
     __DMB();
     if ((telemetry_pending == TELEMETRY_SLOT_QUEUED) &&
-        (huart1.gState == HAL_UART_STATE_READY))
+        (BoardIO_UartReady() != 0U))
     {
         length = TelemetryFormat_SpeedCsv((char *)telemetry_buffer,
                      sizeof(telemetry_buffer), telemetry_pending_reference,
@@ -519,9 +468,9 @@ void AppRuntime_ServiceIdleTelemetry(void)
     /* Recheck after formatting: Idle can be preempted for arbitrary time.
      * This is a submission-time check; the UART start remains preemptible. */
     if ((length != 0U) &&
-        ((uint32_t)(HAL_GetTick() - telemetry_pending_tick) < APP_TELEMETRY_PERIOD_MS) &&
+        ((uint32_t)(BoardIO_GetTickMs() - telemetry_pending_tick) < APP_TELEMETRY_PERIOD_MS) &&
         (telemetry_pending == TELEMETRY_SLOT_QUEUED) &&
-        (HAL_UART_Transmit_IT(&huart1, telemetry_buffer, (uint16_t)length) == HAL_OK))
+        (BoardIO_UartTransmitIT(telemetry_buffer, (uint16_t)length) != 0U))
     {
         current_telemetry_tx_count++;
     }
@@ -538,6 +487,9 @@ void AppRuntime_ServiceIdleTelemetry(void)
 }
 /* BENCH TELEMETRY END */
 #else
+/* Normal axisTask at each due tick, no inputs/return. Copy the speed pair
+ * under PRIMASK. Own the transmit buffer until a successful board submission,
+ * then leave it to the IRQ. Count accepted frames and drops, never wait. */
 static void SendTelemetry(void)
 {
     size_t length;
@@ -545,7 +497,7 @@ static void SendTelemetry(void)
     float feedback;
     uint32_t saved;
     uint32_t started;
-    if (huart1.gState != HAL_UART_STATE_READY)
+    if (BoardIO_UartReady() == 0U)
     {
         current_telemetry_drop_count++;
         return; /* The IRQ still owns the previous transmission buffer. */
@@ -569,7 +521,7 @@ static void SendTelemetry(void)
         current_telemetry_drop_count++;
         return;
     }
-    if (HAL_UART_Transmit_IT(&huart1, telemetry_buffer, (uint16_t)length) == HAL_OK)
+    if (BoardIO_UartTransmitIT(telemetry_buffer, (uint16_t)length) != 0U)
     {
         current_telemetry_tx_count++;
     }
@@ -581,6 +533,14 @@ static void SendTelemetry(void)
 
 #endif
 
+/* Runtime only, before scheduling or in TIM1. Consume the borrowed U/V/W
+ * ratios immediately. NULL means no new duty. No retained state or return.
+ * Board writes CCR1-3 synchronously. This never grants output permission. */
+static void CommitDuty(const FOC_PhaseDuty *duty)
+{
+    if (duty != NULL) BoardPWM_WriteDuty(duty->u, duty->v, duty->w);
+}
+
 void AppRuntime_Init(void)
 {
     /* MX_TIM1_Init configured AF pins; restore GPIO-low until calibration. */
@@ -588,15 +548,15 @@ void AppRuntime_Init(void)
     InitBootIdentity(); /* MX_RNG_Init has completed; TIM7 tick is live. */
     CurrentSense_Init();
     CurrentFeedback_Init();
-    AD2S1210_Init();
+    AD2S1210_Init(APP_FEEDBACK_MAX_AGE_MS);
     if ((AD2S1210_IsInitialized() == 0U) || (ad2s_dwt_ready == 0U))
     {
         BoardSafety_Fatal(BOARD_FAULT_SENSOR_INIT);
     }
-    AxisMachine_Init();
+    CommitDuty(AxisMachine_Init());
     AxisCommandPort_Init();
     /* Actual center-aligned period = 2*ARR*(PSC+1) CPU clocks (both 200 MHz). */
-    foc_isr_budget_cycles = 2U * htim1.Init.Period * (htim1.Init.Prescaler + 1U);
+    foc_isr_budget_cycles = BoardPWM_PeriodCycles();
     feedback_age_limit_cycles = (SystemCoreClock / 1000U) * APP_FEEDBACK_MAX_AGE_MS;
     runtime_initialized = 1U;
 }
@@ -608,7 +568,7 @@ void AppRuntime_TaskStart(void)
     {
         BoardSafety_Fatal(BOARD_FAULT_KERNEL);
     }
-    last_telemetry_tick = HAL_GetTick();
+    last_telemetry_tick = BoardIO_GetTickMs();
     last_diagnostic_tick = last_telemetry_tick;
     app_heap_free_bytes = (uint32_t)xPortGetFreeHeapSize();
     app_heap_min_free_bytes = (uint32_t)xPortGetMinimumEverFreeHeapSize();
@@ -617,25 +577,10 @@ void AppRuntime_TaskStart(void)
     /* CAN alone submits Bench commands; precheck/identity never publish. */
 #endif
     CurrentSense_Start();
-#if AXIS_COMMAND_BENCH_ENABLE
-    /* TIM1 CH4 is an internal ADC trigger. Directly enable that channel;
-     * HAL_TIM_PWM_Start would transiently set the advanced-timer MOE. */
-    BoardSafety_DisableOutputs();
-    SET_BIT(TIM1->CCER, TIM_CCER_CC4E);
-#else
-    if (HAL_TIM_PWM_Start(&htim1, TIM_CHANNEL_4) != HAL_OK)
-    {
-        BoardSafety_Fatal(BOARD_FAULT_HAL);
-    }
-#endif
-    /* OC4REF/TRGO2 is upstream of MOE; keep CH4 and the counter running. */
-    BoardSafety_DisableOutputs();
+    BoardPWM_StartTrigger();
     runtime_started = 1U;
     __DMB();
-    if (HAL_TIM_Base_Start_IT(&htim1) != HAL_OK)
-    {
-        BoardSafety_Fatal(BOARD_FAULT_HAL);
-    }
+    BoardPWM_StartUpdateIRQ();
 }
 
 void AppRuntime_ResolverStep(void)
@@ -699,7 +644,7 @@ void AppRuntime_AxisStep(void)
         PreparePowerPWM();
     }
 #endif
-    now = HAL_GetTick();
+    now = BoardIO_GetTickMs();
     /* Automatic Bench sequencer is intentionally not scheduled alongside CAN.
      * Its source remains available to the independent HOST regression suite. */
     if ((uint32_t)(now - last_telemetry_tick) >= APP_TELEMETRY_PERIOD_MS)
@@ -770,7 +715,7 @@ void AppRuntime_FastISR(void)
     /* ADC EARLY READ END */
 #endif
     AD2S1210_GetSnapshot(&snapshot);
-    now_ms = HAL_GetTick();
+    now_ms = BoardIO_GetTickMs();
     now_cycles = DWT->CYCCNT;
     feedback_fresh = (uint8_t)APP_FEEDBACK_FRESH(now_ms, snapshot.sample_tick_ms,
                            now_cycles, snapshot.sample_cycles, feedback_age_limit_cycles);
@@ -799,14 +744,14 @@ void AppRuntime_FastISR(void)
         ready_current, feedback_ok, ready_fault, ready_lockout);
     command_frame = AxisCommandPort_BeginCycle(now_ms, command_bench_ready);
     command_permit = (uint8_t)(command_frame != NULL);
-    AxisMachine_BeginCycle(NULL, ready_current, board_fault_mask);
+    CommitDuty(AxisMachine_BeginCycle(NULL, ready_current, board_fault_mask));
 #else
     command_frame = AxisCommandPort_BeginCycle(now_ms,
         (uint32_t)APP_CAN_ENABLE(1U, power_pwm_prepared,
             CurrentFeedback_IsReady(), feedback_ok, board_fault_mask,
             resolver_dynamic_test_lockout_active));
     command_permit = (uint8_t)(command_frame != NULL);
-    AxisMachine_BeginCycle(command_frame, CurrentFeedback_IsReady(), board_fault_mask);
+    CommitDuty(AxisMachine_BeginCycle(command_frame, CurrentFeedback_IsReady(), board_fault_mask));
 #endif
     if (board_fault_mask == 0U)
     {
@@ -849,7 +794,7 @@ void AppRuntime_FastISR(void)
             BoardSafety_LatchFault(reason);
             AxisCommandPort_RejectActive(AXIS_CMD_FAULT);
             command_permit = 0U;
-            AxisMachine_Disarm(CurrentFeedback_IsReady(), board_fault_mask);
+            CommitDuty(AxisMachine_Disarm(CurrentFeedback_IsReady(), board_fault_mask));
 #if AXIS_COMMAND_BENCH_ENABLE
             /* Freeze the driver's actual failed check only AFTER normal
              * fault/disarm. No live ADC flags are reread here. */
@@ -864,7 +809,7 @@ void AppRuntime_FastISR(void)
     if (board_fault_mask == 0U)
     {
         /* All control-state writes stay in this ISR after startup. */
-        AxisMachine_RunFast();
+        CommitDuty(AxisMachine_RunFast());
     }
 
     /* State can veto output, never grant permission. TIM1 is the sole writer. */
@@ -886,7 +831,7 @@ void AppRuntime_FastISR(void)
     saved = __get_PRIMASK();
     __disable_irq();
     critical_started = DWT->CYCCNT;
-    command_permit = (uint8_t)AxisCommandPort_FinalPermit(HAL_GetTick());
+    command_permit = (uint8_t)AxisCommandPort_FinalPermit(BoardIO_GetTickMs());
     if (command_permit == 0U)
     {
         status_inhibits |= AXIS_INHIBIT_NO_COMMAND;
@@ -904,7 +849,7 @@ void AppRuntime_FastISR(void)
     __set_PRIMASK(saved);
     /* Any final expiry/fault already removed hardware permission. Reset PI
      * outside PRIMASK; TIM1 still owns these private control variables. */
-    AxisMachine_EndCycle(command_permit, CurrentFeedback_IsReady(), board_fault_mask);
+    CommitDuty(AxisMachine_EndCycle(command_permit, CurrentFeedback_IsReady(), board_fault_mask));
 #if AXIS_COMMAND_BENCH_ENABLE
     /* Cold diagnostic only, after FinalPermit published the revoke and output
      * handling completed. Its bounded copy cost is included in this ISR time. */

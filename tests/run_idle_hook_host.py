@@ -58,13 +58,17 @@ def main():
         common.append(declarations[0])
     telemetry = ("\n".join(common) + "\n#if AXIS_COMMAND_BENCH_ENABLE\n" + bench_telemetry
                  + "\n#else\n" + normal_telemetry.group() + "\n#endif\n")
+    io = (repo / "App/Board/board_io.c").read_text(encoding="utf-8")
+    io_block = io.split("/* BOARD TICK AND UART BEGIN */", 1)[1].split("/* BOARD TICK AND UART END */", 1)[0]
+    require("HAL_UART_Transmit_IT(" in io_block and "HAL_GetTick(" in io_block, "Missing board I/O")
+    telemetry = '#include "board_io.h"\n' + io_block + telemetry
     background = runtime.split("void AppRuntime_AxisStep(void)\n{", 1)[1].split("\n}", 1)[0]
     cadence = background[background.index("    if ((uint32_t)(now - last_telemetry_tick)"):
                          background.index("    if ((uint32_t)(now - last_diagnostic_tick)")]
     require(cadence.count("QueueTelemetry(now);") == 1 and cadence.count("SendTelemetry();") == 1,
             "The existing due-time branch must dispatch to the target's assigned sender")
     require(background.count("TelemetryFormat_SpeedCsv(") == 0 and
-            background.count("HAL_UART_Transmit_IT(") == 0, "In-task UART/format call")
+            background.count("BoardIO_UartTransmitIT(") == 0, "In-task UART/format call")
     config = (repo / "Core/Inc/FreeRTOSConfig.h").read_text(encoding="utf-8")
     require(re.search(r"^#define\s+configUSE_IDLE_HOOK\s+1\s*$", config, re.M),
             "FreeRTOS idle hook is not enabled")
@@ -100,6 +104,7 @@ def main():
         (build / "probe_state_under_test.h").write_text("\n".join(initializers) + "\n", encoding="utf-8", newline="\n")
         (build / "telemetry_under_test.h").write_text(telemetry, encoding="utf-8", newline="\n")
         (build / "telemetry_cadence.h").write_text(cadence, encoding="utf-8", newline="\n")
+        shutil.copyfile(repo / "App/Board/board_io.h", build / "board_io.h")
         shutil.copyfile(repo / "App/Service/telemetry_format.c", build / "telemetry_format.c")
         shutil.copyfile(repo / "App/Service/telemetry_format.h", build / "telemetry_format.h")
         shutil.copyfile(repo / "App/Application/app_policy.h", build / "app_policy.h")

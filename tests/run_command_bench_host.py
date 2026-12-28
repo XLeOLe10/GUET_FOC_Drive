@@ -50,6 +50,20 @@ try:
     suite('safety_profile', safety_flags + bench,
           ['tests/safety_profile_host.c','App/Board/board_safety.c'],
           '102 safety profile assertions')
+    for name, flags in [('pwm_normal', []), ('pwm_bench', bench),
+                        ('pwm_disabled', ['-DBOARD_POWER_STAGE_MODE=0'])]:
+        suite(name, ['-I', 'tests/host_stubs', '-I', 'App/Board', '-I', 'App/Common', '-DBOARD_PWM_HOST_MAIN'] + flags,
+              ['tests/board_pwm_host.c', 'App/Board/board_pwm.c', 'App/Common/Xmath.c'],
+              'Board PWM checks')
+    # Test the real final fault check after an interruptible HAL preparation.
+    runtime = (repo / 'App/Application/app_runtime.c').read_text(encoding='utf-8')
+    start = runtime.index('static void PreparePowerPWM(void)\n{')
+    end = runtime.index('\n}', start) + 2
+    (out / 'prepare_power_under_test.h').write_text(runtime[start:end] + '\n', encoding='utf-8')
+    suite('pwm_runtime', ['-I', 'tests/host_safety', '-I', 'tests/host_stubs', '-I', out.as_posix(),
+                          '-I', 'App/Board', '-I', 'App/Common', '-DBOARD_PWM_RUNTIME_TEST', '-Wno-missing-field-initializers'],
+          ['tests/board_pwm_host.c', 'App/Board/board_pwm.c', 'App/Board/board_safety.c', 'App/Common/Xmath.c'],
+          'PWM runtime checks')
     rows = [
         ('default_normal', [], 0, 1, True, ''),
         ('explicit_normal', ['AXIS_COMMAND_BENCH_ENABLE=0','BOARD_POWER_STAGE_MODE=1'],0,1,True,''),

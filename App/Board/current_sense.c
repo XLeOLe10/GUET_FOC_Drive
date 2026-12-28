@@ -1,6 +1,6 @@
 #include "current_sense.h"
 #include "adc.h"
-#include "main.h"
+#include "board_safety.h"
 
 void CurrentSense_Init(void)
 {
@@ -9,19 +9,19 @@ void CurrentSense_Init(void)
                                  ADC_CALIB_OFFSET_LINEARITY,
                                  ADC_SINGLE_ENDED) != HAL_OK)
   {
-    Error_Handler();
+    BoardSafety_Fatal(BOARD_FAULT_HAL);
   }
   if (HAL_ADCEx_Calibration_Start(&hadc2,
                                  ADC_CALIB_OFFSET_LINEARITY,
                                  ADC_SINGLE_ENDED) != HAL_OK)
   {
-    Error_Handler();
+    BoardSafety_Fatal(BOARD_FAULT_HAL);
   }
   if (HAL_ADCEx_Calibration_Start(&hadc3,
                                  ADC_CALIB_OFFSET_LINEARITY,
                                  ADC_SINGLE_ENDED) != HAL_OK)
   {
-    Error_Handler();
+    BoardSafety_Fatal(BOARD_FAULT_HAL);
   }
 
   __HAL_ADC_CLEAR_FLAG(&hadc1, ADC_FLAG_JEOS | ADC_FLAG_JEOC);
@@ -34,15 +34,15 @@ void CurrentSense_Start(void)
   /* Arm all three injected groups before TIM1 channel 4 produces TRGO2. */
   if (HAL_ADCEx_InjectedStart(&hadc1) != HAL_OK)
   {
-    Error_Handler();
+    BoardSafety_Fatal(BOARD_FAULT_HAL);
   }
   if (HAL_ADCEx_InjectedStart(&hadc2) != HAL_OK)
   {
-    Error_Handler();
+    BoardSafety_Fatal(BOARD_FAULT_HAL);
   }
   if (HAL_ADCEx_InjectedStart(&hadc3) != HAL_OK)
   {
-    Error_Handler();
+    BoardSafety_Fatal(BOARD_FAULT_HAL);
   }
 }
 

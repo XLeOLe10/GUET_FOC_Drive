@@ -1,8 +1,8 @@
 # FOC_T 项目入口
 
-当前为 [006.04 CubeMX 管理业务任务](specs/006-axis-run-phase.md)。在 [FOC_T.ioc](../FOC_T.ioc) 里可查看三个任务，按[任务入口与权限](ARCHITECTURE.md#任务入口与权限)定位代码。普通版 CAN 等待，Bench 只测试通信和命令。副本再生成、双目标重建和主机回归通过，[证据](validation/006-axis-run-phase-20261110.txt)已追加，板测未运行。
+当前为 [009.05 HAL 与 Board 的硬件权限](specs/009-foc-layers.md)。FOC 返回占空比，Runtime 同步提交，Board 写外设。见[外设调用边界](ARCHITECTURE.md#外设调用边界)。两目标在 CubeMX 副本再生成前后全量编译通过，各自 HEX 一致。主机 51 万拍对比一致，尚未板测。[验证记录](validation/009-foc-layers.txt)
 
-上一轮 [009.04 FOC 反馈、控制和调制分离](specs/009-foc-layers.md)。见[函数顺序与 Watch 字段](ARCHITECTURE.md#foc-关键函数与执行顺序)、[运行状态逻辑树](ARCHITECTURE.md#运行状态逻辑树)和[验证记录](validation/009-foc-layers.txt)。原始 ADC 和直接 Id/Iq 两组各 85,000 拍对比一致，未板测。
+上一轮 [006.04 CubeMX 管理业务任务](specs/006-axis-run-phase.md)。三个任务在 [FOC_T.ioc](../FOC_T.ioc) 配置，按[任务入口与权限](ARCHITECTURE.md#任务入口与权限)定位代码。普通版 CAN 等待，Bench 只测通信和命令。另见[FOC 执行顺序与 Watch 字段](ARCHITECTURE.md#foc-关键函数与执行顺序)、[运行状态逻辑树](ARCHITECTURE.md#运行状态逻辑树)。
 
 上轮 008.17 的禁输出 Bench 在采样任务中成对保留速度遥测数据，借用现有空闲任务完成 CSV 格式化和串口发送。此前一次板上捕获的采样后工作段为 849.070 µs，008.16 的一次同类记录为 1150.985 µs。
 
@@ -14,7 +14,7 @@
 
 ## 当前版本与最新变化
 
-- 当前基线 `Drive_V1 / main / 422aa55`。无母线示波器和 A6–A8 诊断留在独立的 `FOC_test` 分支。旧版本号沿用原工程记录。
+- 当前基线 `Drive_V1 / main / b591974`。无母线示波器和 A6–A8 诊断留在独立的 `FOC_test` 分支。旧版本号沿用原工程记录。
 - 同一工程两个Keil目标、独立产物：普通FOC_T保持未确认配置；FOC_T_CommandBench使用合成测试范围并强制禁功率输出。
 - 历史 006.01 两目标增量均0错误0警告，只重编open_foc/app_runtime；新增阶段接口不授予许可，TIM1/board_safety权威保留。005的遥测格式化与Idle栈统计继续保留。
 - 历史 006.01 实际Core203＋FOC407断言通过；[新证据](validation/006-axis-run-phase-20261110.txt)已追加四项[截图](validation/006-axis-run-phase-20261110-watch.png)：stage=100、aligning/fault/output均0，只支持禁输出待机/演练的有限观察。

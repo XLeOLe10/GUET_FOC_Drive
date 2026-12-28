@@ -2,6 +2,30 @@
 
 将通用数学、板级电机配置、控制器数据和控制流程分开，保留现有运算顺序、控制周期、命令授权及停机行为。
 
+## 009.05 HAL 与 Board 的硬件权限
+
+**目标**　以 main 的 b591974 为基线，CubeMX 保留初始化和中断入口，Board 执行运行期外设操作，应用编排调用，算法只交出逻辑占空比。保留两目标、RTOS 分工、命令权限和保护策略。
+
+**已实现**　复用 board_pwm、board_safety、current_sense 和 ad2s1210。新增 board_can 隔离 FDCAN 收发和计时寄存器，board_io 适配启动 RNG、毫秒时基和 UART 中断发送，便于脱离 MCU 验证业务逻辑。沿用原 Keil 分组和两个目标。[当前调用与故障通知边界](../ARCHITECTURE.md#外设调用边界)
+
+| 范围 | 改动前 | 改动后 |
+| --- | --- | --- |
+| FOC 和 Axis | open_foc 直接调用 BoardPWM | 按原时点返回只读占空比，Runtime 立即提交，空指针表示无需写入 |
+| TIM1 和 EN | Runtime 直接操作通道、引脚和启动 HAL | BoardPWM 分步启动和准备，Runtime 复核故障并发布就绪，BoardSafety 管理输出许可及关断 |
+| 采样与故障 | 旋变驱动引用应用策略，ADC 失败回到 Core，Board 依赖 Axis 状态头 | 初始化传入固定时钟下的间隔预算，ADC 直接走板级 Fatal，故障关断后只通知 RAM 观察者 |
+| CAN | 硬件时间和收发与协议服务混在一起 | BoardCAN 访问硬件，Service 保留事务与时间可信判定，Bench 继承原服务的 -O1 优化 |
+| 启动与遥测 | 应用直接读写 RNG、USART 和 HAL Tick | BoardIO 处理外设，应用决定身份是否有效、何时发送及缓冲区归属 |
+
+**验收**　逐一复核初始中性值、触发采样、开启中断、功率通道准备、每拍提交、撤销和故障路径。Bench 保持无功率输出，普通版保留现有命令限制。核对 ADC 读取顺序、旋变时限、命令租期、RNG 和遥测、任务启动、应用与硬件依赖，验证双目标构建、资源、主机回归和 CubeMX 副本再生成。板测另列。
+
+- 源码 PASS。增加外设依赖、写入点、启动顺序和故障通知顺序检查。两版链接图从 TIM1 更新中断均未发现直达 RTOS 的调用链。应用保留 CPU 和 RTOS 依赖，FOC 仍用 axis_command_core 的命令类型和限幅规则。
+- 编译期检查 PASS。两目标各编译 RTOS 策略及状态字检查，9 种组合的放行和拒绝均符合预期。
+- 编译 PASS。两版在直接副本和 CubeMX 再生成副本各全量构建一次，均 0 错误、0 警告。同一目标前后 HEX 一致。CubeMX 导入有既有配置提示，源码未变。[布局、指纹及原始记录](../validation/009-foc-layers.txt)
+- 主机 PASS。新增 board_pwm_host.c 独立模拟启动与故障抢占，接入原测试入口。六处受中断影响的功率启动均重新撤输出且未发布就绪。对比 b591974，直接 dq、原始 ADC、末端否决三种场景在 SSE 和 x87 各 85,000 拍，控制量与 CCR 写入序列分别一致。ADC 启动、旋变边界、命令、CAN、任务与遥测回归通过。
+- 板测 NOT_RUN。未下载、未上电。主机模拟无法验证实际 EN/MOE 波形、采样相位和 TIM1 最坏耗时。008.17 旋变间隔超限仍未关闭。
+
+**下一步**　先在禁输出条件下核对 `board_fault_mask`、`board_output_enabled`、`foc_isr_max_cycles` 和 `foc_isr_overrun_count`。后续单独梳理 Axis 与 FOC 的命令依赖。
+
 ## 009.04 反馈、控制、调制分离
 
 **已实现**　基于 a564714。独立 current_feedback 处理标定和相电流，foc_method 组织坐标变换和控制，foc_identify 收纳辨识，Xmath 提供 αβ 输入的居中调制。统一配置与 FOC_Handle，保持头文件短小。

@@ -3,7 +3,6 @@
 #include "foc_method.h"
 #include "foc_identify.h"
 #include "motor_config.h"
-#include "board_pwm.h"
 #include <stddef.h>
 
 /* One motor. No writable handle escapes to the RTOS tasks. */
@@ -30,7 +29,7 @@ static FOC_Handle foc = {
     }
 };
 
-void OpenFOC_Init(void)
+const FOC_PhaseDuty *OpenFOC_Init(void)
 {
     const FOC_Feedback empty = { .current_valid = 0U };
     foc.feedback = empty;
@@ -41,7 +40,7 @@ void OpenFOC_Init(void)
     OpenFOC_ApplyCommand(NULL);
     OpenFOC_ResetMotion();
     FOC_ResetPolePairEstimator(&foc);
-    OpenFOC_WriteNeutral();
+    return OpenFOC_NeutralDuty();
 }
 
 void OpenFOC_ResetMotion(void)
@@ -55,11 +54,11 @@ void OpenFOC_ResetMotion(void)
     FOC_ResetSpeedPI(&foc);
 }
 
-void OpenFOC_Stop(void)
+const FOC_PhaseDuty *OpenFOC_Stop(void)
 {
     OpenFOC_ApplyCommand(NULL);
     OpenFOC_ResetMotion();
-    OpenFOC_WriteNeutral();
+    return OpenFOC_NeutralDuty();
 }
 
 void OpenFOC_MirrorAxis(uint8_t running, uint8_t aligning)
@@ -136,22 +135,21 @@ void OpenFOC_EnforceCommandLimit(void)
     foc.control.speed.integral = AxisCommand_ClampIq(foc.control.speed.integral, limit);
 }
 
-void OpenFOC_WriteNeutral(void)
+const FOC_PhaseDuty *OpenFOC_NeutralDuty(void)
 {
     foc.output.u = 0.5f;
     foc.output.v = 0.5f;
     foc.output.w = 0.5f;
-    BoardPWM_WriteDuty(0.5f, 0.5f, 0.5f);
+    return &foc.output;
 }
 
-void OpenFOC_Run_20kHz(uint8_t align)
+const FOC_PhaseDuty *OpenFOC_Run_20kHz(uint8_t align)
 {
     if (!foc.feedback.current_valid)
     {
-        OpenFOC_WriteNeutral();
-        return;
+        return OpenFOC_NeutralDuty();
     }
 
     FOC_CalculateDuty(&foc, align);
-    BoardPWM_WriteDuty(foc.output.u, foc.output.v, foc.output.w);
+    return &foc.output;
 }

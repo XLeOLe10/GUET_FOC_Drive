@@ -6,6 +6,7 @@
 #include "cmsis_os.h"
 #include "board_config.h"
 #include "axis_command.h"
+#include "board_io.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -56,7 +57,7 @@ static void RequestIrq(void)
     else DispatchIrq();
 }
 
-uint32_t HAL_GetTick(void) { return host_now; }
+uint32_t BoardIO_GetTickMs(void) { return host_now; }
 uint32_t __get_PRIMASK(void) { return host_mask; }
 uint32_t __get_IPSR(void) { return host_ipsr; }
 void __disable_irq(void)
