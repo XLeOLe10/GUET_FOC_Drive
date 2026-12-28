@@ -100,10 +100,21 @@ uint32_t AxisCommand_Validate(const AxisCommandLimits *limits,
     if (!LimitsValid(limits)) return AXIS_CMD_CONFIG_UNSET;
     if (frame == 0) return AXIS_CMD_INVALID;
     if (frame->command_seq != 0U) return AXIS_CMD_BAD_SEQUENCE;
-    if (frame->control_mode != AXIS_CMD_SPEED_MODE)
-        return AXIS_CMD_UNSUPPORTED_MODE;
-    if (((frame->opcode != AXIS_CMD_START) && (frame->opcode != AXIS_CMD_UPDATE)) ||
-        (frame->run_epoch == 0U) ||
+    if (frame->opcode == AXIS_CMD_CALIBRATE_ELECTRICAL)
+    {
+        if (frame->control_mode != AXIS_CMD_CALIBRATION_MODE)
+            return AXIS_CMD_UNSUPPORTED_MODE;
+        if ((frame->speed_target_rpm != 0.0f) || (frame->iq_limit_a != 0.0f))
+            return AXIS_CMD_INVALID;
+    }
+    else
+    {
+        if (frame->control_mode != AXIS_CMD_SPEED_MODE)
+            return AXIS_CMD_UNSUPPORTED_MODE;
+        if ((frame->opcode != AXIS_CMD_START) && (frame->opcode != AXIS_CMD_UPDATE))
+            return AXIS_CMD_INVALID;
+    }
+    if ((frame->run_epoch == 0U) ||
         (AxisCommand_ValidateTargets(limits, frame->speed_target_rpm,
                                     frame->iq_limit_a) != AXIS_CMD_OK))
         return AXIS_CMD_INVALID;
@@ -258,6 +269,13 @@ void AxisCommand_Tick(AxisCommandCore *c, uint32_t now,
         if (c->pending.run_epoch != c->run_epoch) result = AXIS_CMD_STALE_EPOCH;
         else if (!TimeValid(&c->pending, now, c->limits.max_lifetime_ms))
             result = AXIS_CMD_EXPIRED;
+        else if (c->pending.opcode == AXIS_CMD_CALIBRATE_ELECTRICAL)
+        {
+            if (c->pending.control_mode != AXIS_CMD_CALIBRATION_MODE)
+                result = AXIS_CMD_UNSUPPORTED_MODE;
+            else if (c->active_valid) result = AXIS_CMD_BUSY;
+            else if (!ready) result = AXIS_CMD_NOT_READY;
+        }
         else if (c->pending.control_mode != AXIS_CMD_SPEED_MODE)
             result = AXIS_CMD_UNSUPPORTED_MODE;
         else if (c->pending.opcode == AXIS_CMD_START)
@@ -268,6 +286,8 @@ void AxisCommand_Tick(AxisCommandCore *c, uint32_t now,
         else if (c->pending.opcode == AXIS_CMD_UPDATE)
         {
             if (!c->active_valid) result = AXIS_CMD_NOT_RUNNING;
+            else if (c->active.opcode == AXIS_CMD_CALIBRATE_ELECTRICAL)
+                result = AXIS_CMD_BUSY; /* UPDATE cannot replace calibration. */
         }
         else result = AXIS_CMD_INVALID;
     }

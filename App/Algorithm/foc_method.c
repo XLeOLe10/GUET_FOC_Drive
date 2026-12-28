@@ -64,24 +64,19 @@ void FOC_BeginAlignment(FOC_Handle *f)
     FOC_EnterSpeedMode(f, 0.0f);
 }
 
-void FOC_FinishAlignment(FOC_Handle *f)
+uint8_t FOC_FinishAlignment(FOC_Handle *f)
 {
-    if (f->runtime.mode == FOC_CONTROL_RESOLVER_OPEN_LOOP_TEST)
-    {
-        f->runtime.theta_e = 0.0f;
-        f->runtime.ramped_speed_ref_rpm = 0.0f;
-    }
-    else
-    {
-        if (f->config.auto_calibrate_offset != 0U)
-        {
-            f->config.theta_offset_rad = Value_normalize(
-                -FOC_Direction(f) * f->feedback.resolver_angle_rad * FOC_POLE_PAIR_RATIO);
-        }
-        FOC_UpdateElectricalAngle(f);
-        f->runtime.ramped_speed_ref_rpm = f->feedback.speed_rpm;
-    }
-    f->runtime.open_loop_theta_e = 0.0f;
+    float angle = f->feedback.resolver_angle_rad;
+    if (!f->feedback.motion_valid || !f->feedback.current_valid ||
+        !f->config.auto_calibrate_offset || !(f->config.align_u > 0.0f) ||
+        (f->runtime.mode != FOC_CONTROL_SPEED_CURRENT_LOOP) ||
+        !(angle >= -2.0f * Value_PI && angle <= 2.0f * Value_PI))
+        return 0U;
+
+    f->config.theta_offset_rad = Value_normalize(
+        -FOC_Direction(f) * angle * FOC_POLE_PAIR_RATIO);
+    FOC_UpdateElectricalAngle(f);
+    return 1U;
 }
 
 void FOC_RampSpeed(FOC_Handle *f, float target_rpm)

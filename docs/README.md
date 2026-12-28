@@ -1,8 +1,8 @@
 # FOC_T 项目入口
 
-当前为 [009.06 Axis 与 FOC 的命令边界](specs/009-foc-layers.md)。Axis 批准后只传转速和 Iq 限值，FOC 独立限幅。两套 Keil 目标全量编译通过，主机 51 万拍与 009.05 相同。快环拆分仅拟议，未板测。[验证记录](validation/009-foc-layers.txt)
+当前为 [006.06 Axis 选择控制操作](specs/006-axis-run-phase.md)。Axis 决定操作准入、控制模式和结束结果，Runtime 调度并复核硬件许可。显式标定后回 IDLE，需新 START 才能闭环。主机对比 240925 拍结果一致，未板测。[验证记录](validation/006-axis-run-phase-20261110.txt)
 
-上一轮 [009.05 HAL 与 Board 的硬件权限](specs/009-foc-layers.md) 统一了占空比提交和运行期外设访问。见[外设调用边界](ARCHITECTURE.md#外设调用边界)。
+此前 [009.06 Axis 与 FOC 的命令边界](specs/009-foc-layers.md) 确定速度和 Iq 限值按值交接。[009.05 HAL 与 Board 的硬件权限](specs/009-foc-layers.md) 统一了占空比提交和运行期外设访问。见[外设调用边界](ARCHITECTURE.md#外设调用边界)。
 
 [006.04 CubeMX 管理业务任务](specs/006-axis-run-phase.md)。三个任务在 [FOC_T.ioc](../FOC_T.ioc) 配置，按[任务入口与权限](ARCHITECTURE.md#任务入口与权限)定位代码。普通版 CAN 等待，Bench 只测通信和命令。另见[FOC 执行顺序与 Watch 字段](ARCHITECTURE.md#foc-关键函数与执行顺序)、[运行状态逻辑树](ARCHITECTURE.md#运行状态逻辑树)。
 
@@ -16,7 +16,7 @@
 
 ## 当前版本与最新变化
 
-- 本轮基线 `Drive_V1 / main / 4315e91`。无母线示波器和 A6–A8 诊断留在独立的 `FOC_test` 分支。旧版本号沿用原工程记录。
+- 本轮基线 `Drive_V1 / main / 535965e`。无母线示波器和 A6–A8 诊断留在独立的 `FOC_test` 分支。旧版本号沿用原工程记录。
 - 同一工程两个Keil目标、独立产物：普通FOC_T保持未确认配置；FOC_T_CommandBench使用合成测试范围并强制禁功率输出。
 - 历史 006.01 两目标增量均0错误0警告，只重编open_foc/app_runtime；新增阶段接口不授予许可，TIM1/board_safety权威保留。005的遥测格式化与Idle栈统计继续保留。
 - 历史 006.01 实际Core203＋FOC407断言通过；[新证据](validation/006-axis-run-phase-20261110.txt)已追加四项[截图](validation/006-axis-run-phase-20261110-watch.png)：stage=100、aligning/fault/output均0，只支持禁输出待机/演练的有限观察。
@@ -46,7 +46,7 @@
 | 事项 | 下一步 / 证据边界 | 回链 |
 | --- | --- | --- |
 | 007验证边界 | 1 Hz PING/PONG及四项异常计数观察已通过；适配器版本/隔离/终端、实际时钟/电气裕量、精确统计、异常帧/满负载及最坏栈仍未独立验收 | [007](specs/007-can-link-bringup.md) |
-| 006证据边界 | 006.01 四项禁输出观察仅适用于旧版。006.04 需核对任务启动、堆栈水位、采样间隔、TIM1 最坏耗时和输出权限 | [006](specs/006-axis-run-phase.md) |
+| 006证据边界 | 006.01 四项禁输出观察仅适用于旧版。006.06 普通版无标定发起方，命令范围未确认。电角偏置只保存在 RAM。实际极对数、方向、励磁和到位、堆栈水位、采样间隔与 TIM1 最坏耗时待验 | [006](specs/006-axis-run-phase.md) |
 | 005证据边界 | 本轮禁输出演练及空闲统计观察已收尾；发布临界区、物理输出、完整IRQ最坏耗时及长期稳定性仍未验收 | [005](specs/005-command-handoff.md) |
 | 完整时序与资源 | 停止路径不代表闭环最坏耗时；MSP、嵌套IRQ、完整关中断时长、最坏任务栈仍待验证 | [001](specs/001-rtos-preflight.md)、[架构](ARCHITECTURE.md) |
 | 实际输出与保护 | EN/MOE/PWM、死区、真实关断延迟、故障注入及运行态未验收；Break关闭，AD2S器件故障仍仅诊断 | [001](specs/001-rtos-preflight.md)、[002](specs/002-axis-status-observer.md) |

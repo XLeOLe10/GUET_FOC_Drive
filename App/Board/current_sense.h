@@ -3,8 +3,9 @@
 
 #include <stdint.h>
 #include "board_config.h"
+#include "drive_diagnostics.h"
 
-#if AXIS_COMMAND_BENCH_ENABLE
+#if AXIS_COMMAND_BENCH_ENABLE && DRIVE_DIAGNOSTICS_ENABLE
 /* First active-command ADC miss, frozen only after the caller disarms.
  * first_missing_adc=1/2/3 is the first absent JEOS in the real short-circuit
  * check; later ADCs were NOT checked. missing_isr is that exact register read.

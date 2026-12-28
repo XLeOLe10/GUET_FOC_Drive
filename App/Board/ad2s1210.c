@@ -108,7 +108,7 @@ static uint32_t ad2s_previous_sample_tick_ms = 0U;
 static uint8_t ad2s_position_speed_ready = 0U;
 static volatile AD2S1210_FeedbackSnapshot ad2s_snapshot;
 
-#if AXIS_COMMAND_BENCH_ENABLE
+#if AXIS_COMMAND_BENCH_ENABLE && DRIVE_DIAGNOSTICS_ENABLE
 /* AD2S AGE TRACE BEGIN: actual event pairing tested on the host. */
 volatile AD2S1210_AgeTrace ad2s_age_trace = {
     AD2S_AGE_IDLE, 0U, 0U, UINT32_MAX, UINT32_MAX, UINT32_MAX
@@ -194,7 +194,7 @@ static void AD2S1210_PublishSnapshot(const AD2S1210_FeedbackSnapshot *snapshot)
     uint32_t saved_primask;
     uint32_t start_cycles;
     uint32_t elapsed_cycles;
-#if AXIS_COMMAND_BENCH_ENABLE
+#if AXIS_COMMAND_BENCH_ENABLE && DRIVE_DIAGNOSTICS_ENABLE
     uint32_t published_cycles;
 #endif
 
@@ -214,7 +214,7 @@ static void AD2S1210_PublishSnapshot(const AD2S1210_FeedbackSnapshot *snapshot)
     ad2s_snapshot.speed_valid = snapshot->speed_valid;
     ad2s_snapshot.fault = snapshot->fault;
     __DMB();
-#if AXIS_COMMAND_BENCH_ENABLE
+#if AXIS_COMMAND_BENCH_ENABLE && DRIVE_DIAGNOSTICS_ENABLE
     /* Reuse the existing endpoint after the payload barrier, before unmask. */
     published_cycles = DWT->CYCCNT;
     elapsed_cycles = (uint32_t)(published_cycles - start_cycles);
@@ -226,7 +226,7 @@ static void AD2S1210_PublishSnapshot(const AD2S1210_FeedbackSnapshot *snapshot)
         ad2s_snapshot_max_cycles = elapsed_cycles;
     }
     __set_PRIMASK(saved_primask);
-#if AXIS_COMMAND_BENCH_ENABLE
+#if AXIS_COMMAND_BENCH_ENABLE && DRIVE_DIAGNOSTICS_ENABLE
     if (ad2s_age_trace.state == AD2S_AGE_PENDING)
         AD2S1210_CompleteAgeTrace(snapshot, published_cycles);
 #endif

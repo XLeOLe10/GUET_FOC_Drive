@@ -1,5 +1,78 @@
 # 006 — Axis 运行阶段与状态机
 
+## 006.06 Axis 选择控制操作
+
+**目标**　延续 006.05 的工作区，将操作准入、快慢环控制选择、结束判定和结果归入 Axis。Runtime 只调度和交接这些决定，保留 Board 的硬件否决权。
+
+**已实现**　固件只调整 Application 层。沿用原有状态机、命令口和 RTOS 任务。见[运行状态逻辑树](../ARCHITECTURE.md#运行状态逻辑树)。
+
+| 交接点 | 006.05 | 006.06 |
+| --- | --- | --- |
+| 准入 | Runtime 分别判断 IDLE、速度和标定 | Axis 组合硬件条件及自身状态。命令口按当前操作检查，Bench 仅返回软件许可 |
+| 执行 | 执行标志与标定标志组合判断 | Axis 区分待批准请求和当前生效的控制，快慢环共用已核准的控制模式 |
+| 收尾 | Runtime 询问标定计数并生成结果码 | Axis 返回输出、结束请求和状态显示值。Runtime 确认先关断，再交由 Axis 核定结果。已撤销的命令不重复关闭 |
+
+| 验收项 | 预期 |
+| --- | --- |
+| 职责 | FastISR 不按 Axis 状态、标定进度或命令类型分支，不生成标定结果码。Axis 不读外设、不调用 RTOS |
+| 时序 | TIM1 分频、两目标 ADC 读点、控制计算和 CCR 写入顺序不变。正常闭环的 Park 与逆 Park 沿用同角 |
+| 许可 | 未批准不输出，完成拍先撤输出再交付结果。过期、STOP、故障和失效反馈均不可误报成功 |
+| 验证 | 两目标编译与调用图检查，主机覆盖待机、标定、启动、停止及末拍否决。硬件验收另列 |
+
+**结果**　[006.06 验证记录](../validation/006-axis-run-phase-20261110.txt)
+
+- 源码 PASS。两套目标的 Axis 状态机直接调用仅涉及自身和 OpenFOC。TIM1 中断调用图均无 RTOS。FOC、Board 及 CubeMX 文件相对 006.05 未改。
+- 编译 PASS。两目标 Keil 全量编译均 0 错误、0 警告。TIM1 静态栈深普通版不变，Bench 增加 16 B。详见[内存核对](../ARCHITECTURE.md#构建与内存)。
+- 编译期检查 PASS。两套配置分别编译 RTOS 策略和状态字检查。算法独立编译通过。
+- 主机 PASS。七组回归通过。将此前一次性中断仿真整理为 [axis_runtime_host.c](../../tests/axis_runtime_host.c)，由 [run-command-host.ps1](../../tests/run-command-host.ps1) 每次从实际 Runtime 提取快环和提交函数。用模拟外设，在发布入口之后向命令核心注入测试帧，覆盖正常完成、末拍超龄、过期、缺帧、器件故障、STOP、前拍未使能及板级故障。另对 006.05 和 006.06 做离线对比，普通版 240925 拍记录一致，包括每次逻辑占空比提交和使能撤销顺序。
+- 板测 NOT_RUN。未下载、未上电。主机未验证真实中断耗时、硬件采样窗口、CCR 生效时间或实际转子位置。
+
+**下一步**　反馈接口和正常 PWM 提交点仍待单独审查。当前保留运行中途过期时先撤使能、再用中性占空比覆盖本拍计算值的路径。
+
+## 006.05 电角度独立标定
+
+**目标**　把上电电流零偏、显式电角度标定和闭环启动分开。停用临时排查代码。快环职责重排留待另行审查。
+
+**已实现**　基于 main 的 535965e。原来每次 START 先对齐，满 1200 个慢拍直接转电流 PI。现在标定和运行分别申请、分别批准。状态与数据交接见[运行状态逻辑树](../ARCHITECTURE.md#运行状态逻辑树)。
+
+| 验收项 | 预期 |
+| --- | --- |
+| 上电与空闲 | 零偏完成进入 IDLE，未标定时拒绝 START，不自动加压 |
+| 电角标定 | 仅从 IDLE 独立请求，批准后固定电角度励磁，满 1200 个慢拍且末拍检查通过，撤输出并回 IDLE |
+| 运行 | 新 START 直接进闭环，正常停止保留本次上电标定，重标中断不得沿用旧结果 |
+| 否决 | STOP、超时、故障和无效反馈不能制造标定成功，旧请求不能自动开启下一阶段 |
+| 排查与边界 | 可恢复地关闭临时镜像和首错抓取，保留保护、计时依据和命令隔离，不新增 CAN 操作或开放功率 |
+
+**实现取舍**
+
+- 复用 32 B 命令帧。普通版仅提供本地标定操作，速度与 Iq 字段须为零。命令处理回执 APPLIED 只表示本拍已安装命令。最终结果看命令口的 CALIBRATED 与 Axis 的电角有效位。未受理的请求不改既有偏置。重标一经受理就使原偏置失效，失败后要重新标定。
+- 保留原有固定电角励磁算法。末拍先检查本拍电流、旋变、时效、故障和上拍软件使能，撤输出后才允许更新偏置。保留状态字观察码 3。没有机械回零、双向扫角、实际励磁或停稳判据。
+- 新增 [drive_diagnostics.h](../../App/Common/drive_diagnostics.h) 统一三个层的排查开关，避免算法包含应用或外设头文件。默认编译去掉 Watch 镜像、ADC 序号与实测 U 换算、快环临界区探针，以及 Bench 首错与时序抓取。若需复查，在整个目标统一定义 DRIVE_DIAGNOSTICS_ENABLE=1 并重建。电流零偏仍采三路，控制用 V、W 重构 U。正式反馈年龄、缺帧保护、快环超时计数、状态和速度遥测保留。
+
+**验收结果**　[原始记录](../validation/006-axis-run-phase-20261110.txt)
+
+| 项目 | 状态 | 证据范围 |
+| --- | --- | --- |
+| 源码 | PASS | 无 CAN 标定指令，两目标默认不含临时抓取，TIM1 调用图无 RTOS，FOC 独立编译 |
+| 工程编译 | PASS | 普通版和 Bench 隔离副本全量重建，均 0 错误 0 警告，核对 map 与栈深 |
+| 编译期检查 | PASS | 两套宏下分别编译 RTOS 策略和 Axis 状态字检查 |
+| 主机 | PASS | 七组回归，含默认与显式开排查两种 FOC 模式。另以模拟外设执行实际 FastISR 入口的八种末拍场景 |
+| 板测 | NOT_RUN | 未下载、未上电。主机模拟不证明实际转子对齐、器件响应、PWM 生效或最坏中断时序 |
+
+### 006.05 的快环对照与建议（控制操作选择已由 006.06 实施）
+
+对照开源 ODrive fw-v0.5.6 的 v3 板。该版双轴时序依赖 TIM8、TIM1 与两次 ADC 采样，不能据此推断本板采样窗口。
+
+| 环节 | ODrive 的判断与动作 | Drive_V1 的差异与建议 |
+| --- | --- | --- |
+| 发起控制 | [TIM8 更新与控制中断](https://github.com/odriverobotics/ODrive/blob/a308314ed2ca613164b81e7bbdfacc53cd1859ff/Firmware/Board/v3/board.cpp#L477-L571) 先判计数方向交替，上数时采编码器并触发控制中断，下数预写 50%。两次 ADC 取数检查完成标志，尾部核对跨过一次更新 | 本板单次 TIM1 回调承担整拍。保留现有频率和 ADC 读点，先量清采样、计算、CCR 生效的时间关系 |
+| 选择算法 | [标定](https://github.com/odriverobotics/ODrive/blob/a308314ed2ca613164b81e7bbdfacc53cd1859ff/Firmware/MotorControl/encoder.cpp#L346-L459) 和 [闭环](https://github.com/odriverobotics/ODrive/blob/a308314ed2ca613164b81e7bbdfacc53cd1859ff/Firmware/MotorControl/axis.cpp#L299-L329) 接入不同给定和相位源，都可启用同一电流控制器。[退出时解除绑定](https://github.com/odriverobotics/ODrive/blob/a308314ed2ca613164b81e7bbdfacc53cd1859ff/Firmware/MotorControl/motor.cpp#L266-L281) | Axis 负责空闲、标定、运行的选择。建议由 Axis 给出本拍动作和完成结果，Runtime 无需展开判断标定阶段 |
+| 采样与保护 | [测量回调](https://github.com/odriverobotics/ODrive/blob/a308314ed2ca613164b81e7bbdfacc53cd1859ff/Firmware/MotorControl/motor.cpp#L603-L683) 检查零偏有效性、母线和实测电流，第二次采样更新零偏 | 本板采用上电静态零偏。当前 Iq 限幅约束指令。实测过流和母线阈值应在硬件条件明确后独立审查 |
+| 计算 | [每拍调度](https://github.com/odriverobotics/ODrive/blob/a308314ed2ca613164b81e7bbdfacc53cd1859ff/Firmware/MotorControl/main.cpp#L364-L465) 检查轴、看门狗并更新各组件。[FOC](https://github.com/odriverobotics/ODrive/blob/a308314ed2ca613164b81e7bbdfacc53cd1859ff/Firmware/MotorControl/foc.cpp#L66-L193) 先锁存输入，输出时验证测量与时间戳，按两个时刻的相位分别做 Park 与逆 Park | 本板旋变任务与电流采样异步，同一快照跨多拍。应先留清楚时间依据，再评估角度补偿 |
+| 输出 | [PWM 回调](https://github.com/odriverobotics/ODrive/blob/a308314ed2ca613164b81e7bbdfacc53cd1859ff/Firmware/MotorControl/motor.cpp#L686-L715) 有控制器才计算，已使能且结果正常才提交控制占空比 | 当前 Runtime 可能一拍多次写 CCR，最后复核使能。建议把正常占空比提交集中到一处，继续允许故障随时先关输出，保留最终期限复核 |
+
+下一步先审查正常输出的提交时刻及故障路径，再审查状态字和遥测读写归属。当前未变更 TIM1 触发、ADC 读点、任务划分或硬件授权策略。
+
 ## 006.04 CubeMX 管理业务任务
 
 **目标**　基于 main 的 422aa55。新人打开一个 FOC_T.ioc 即可看到全部业务任务，在生成入口的 USER CODE 区接入对应业务步骤。保持 TIM1、FOC、命令时效和硬件授权策略。

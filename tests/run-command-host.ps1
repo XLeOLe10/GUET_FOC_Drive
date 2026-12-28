@@ -25,12 +25,29 @@ try {
     $commit = [regex]::Match($runtime, '(?ms)^static void CommitDuty\([^\n]+\n\{.*?^\}')
     if (-not $commit.Success) { throw 'Runtime duty handoff not found' }
     Set-Content -Encoding Ascii -Path 'build/command-host/commit_duty_under_test.h' -Value $commit.Value
-    & $Compiler -std=c99 -Wall -Wextra -Werror -I build/command-host -I tests/host_stubs -I App/Application -I App/Algorithm -I App/Common -I App/Service -I App/Board -I Core/Inc `
-        tests/open_foc_command_host.c App/Algorithm/foc_method.c App/Algorithm/foc_identify.c App/Algorithm/current_feedback.c App/Algorithm/foc_pi.c App/Application/axis_state_machine.c App/Application/axis_status.c App/Application/axis_command_core.c `
-        App/Common/Xmath.c App/Board/board_pwm.c tests/board_pwm_host.c -o build/command-host/open_foc_command_host.exe
-    if ($LASTEXITCODE -ne 0) { throw 'FOC integration HOST compile failed' }
-    & './build/command-host/open_foc_command_host.exe'
-    if ($LASTEXITCODE -ne 0) { throw 'FOC integration HOST test failed' }
+    $isr = [regex]::Match($runtime, '(?ms)^void AppRuntime_FastISR\(void\)\r?\n\{.*?^\}')
+    if (-not $isr.Success) { throw 'Runtime TIM1 body not found' }
+    Set-Content -Encoding Ascii -Path 'build/command-host/fast_isr_under_test.h' -Value $isr.Value
+    $control = @('App/Algorithm/foc_method.c', 'App/Algorithm/foc_identify.c', 'App/Algorithm/current_feedback.c',
+                 'App/Algorithm/foc_pi.c', 'App/Application/axis_state_machine.c', 'App/Application/axis_status.c',
+                 'App/Application/axis_command_core.c', 'App/Common/Xmath.c')
+    foreach ($mode in @('default', 'diagnostics')) {
+        $diagnose = @()
+        if ($mode -eq 'diagnostics') { $diagnose += '-DDRIVE_DIAGNOSTICS_ENABLE=1' }
+        $binary = "./build/command-host/open_foc_command_host-$mode.exe"
+        Write-Output "FOC integration ($mode)"
+        & $Compiler @diagnose -std=c99 -Wall -Wextra -Werror -I build/command-host -I tests/host_stubs -I App/Application -I App/Algorithm -I App/Common -I App/Service -I App/Board -I Core/Inc `
+            tests/open_foc_command_host.c @control App/Board/board_pwm.c tests/board_pwm_host.c -o $binary
+        if ($LASTEXITCODE -ne 0) { throw 'FOC integration HOST compile failed' }
+        & $binary
+        if ($LASTEXITCODE -ne 0) { throw 'FOC integration HOST test failed' }
+    }
+    # Normal target, real Board declarations with CPU/RTOS include stubs only.
+    & $Compiler -std=c99 -O2 -Wall -Wextra -Werror -I build/command-host -I App/Application -I App/Algorithm -I App/Common -I App/Service -I App/Board -I tests/port_stubs -I Core/Inc `
+        tests/axis_runtime_host.c @control App/Algorithm/open_foc.c -o build/command-host/axis_runtime_host.exe
+    if ($LASTEXITCODE -ne 0) { throw 'Axis runtime HOST compile failed' }
+    & './build/command-host/axis_runtime_host.exe'
+    if ($LASTEXITCODE -ne 0) { throw 'Axis runtime HOST test failed' }
     Write-Output 'HOST command and FOC integration suites PASS'
 } finally {
     $env:PATH = $commandOldPath

@@ -14,7 +14,9 @@ typedef struct {
 
 static CurrentCalibration calibration;
 static CurrentFeedback current;
+#if DRIVE_DIAGNOSTICS_ENABLE
 static volatile uint32_t sample_sequence; /* Watch: consumed ADC frames, including calibration. */
+#endif
 
 void CurrentFeedback_Init(void)
 {
@@ -22,7 +24,9 @@ void CurrentFeedback_Init(void)
     const CurrentFeedback zero = { .ia = 0.0f };
     calibration = empty;
     current = zero;
+#if DRIVE_DIAGNOSTICS_ENABLE
     sample_sequence = 0U;
+#endif
 }
 
 uint8_t CurrentFeedback_IsReady(void)
@@ -59,8 +63,10 @@ static float CurrentFeedback_Convert(uint16_t code, float offset)
 
 static void CurrentFeedback_Reconstruct(const CurrentRaw *raw)
 {
+#if DRIVE_DIAGNOSTICS_ENABLE
     /* PA0 is noisy. Preserve its reading for diagnosis only. */
     current.ia_adc = CurrentFeedback_Convert(raw->u, calibration.offset_u) * CURRENT_MONITOR_IU_SIGN;
+#endif
     current.ib = CurrentFeedback_Convert(raw->v, calibration.offset_v) * CURRENT_MONITOR_IV_SIGN;
     current.ic = CurrentFeedback_Convert(raw->w, calibration.offset_w) * CURRENT_MONITOR_IW_SIGN;
     current.ia = -(current.ib + current.ic);
@@ -68,7 +74,9 @@ static void CurrentFeedback_Reconstruct(const CurrentRaw *raw)
 
 const CurrentFeedback *CurrentFeedback_Process(const CurrentRaw *raw)
 {
+#if DRIVE_DIAGNOSTICS_ENABLE
     sample_sequence++;
+#endif
     current.vbus = (float)raw->bus * CURRENT_MONITOR_VREF_V /
                    CURRENT_MONITOR_ADC_FULL_SCALE * CURRENT_MONITOR_BUS_DIVIDER_RATIO;
     if (!calibration.ready)

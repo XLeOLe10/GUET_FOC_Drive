@@ -159,6 +159,9 @@ uint32_t AxisCommandPort_Submit(const AxisCommandFrame *request, uint32_t *seq)
         return AXIS_CMD_INVALID;
     /* Caller owns request: no DMA/debugger is permitted to change it in place. */
     local = *request;
+#if AXIS_COMMAND_BENCH_ENABLE
+    if (local.opcode == AXIS_CMD_CALIBRATE_ELECTRICAL) return AXIS_CMD_UNSUPPORTED_MODE;
+#endif
     result = AxisCommand_Validate(&command_limits, &local, BoardIO_GetTickMs());
     if (result != AXIS_CMD_OK) return result;
     saved = __get_PRIMASK();
@@ -187,6 +190,7 @@ uint32_t AxisCommandPort_SubmitTimed(const AxisCommandFrame *request,
     if ((origin_tick > 0xFFFFU) || (lifetime_ticks == 0U) ||
         (lifetime_ticks > 31250U)) return AXIS_CMD_INVALID;
     local = *request;
+    if (local.opcode == AXIS_CMD_CALIBRATE_ELECTRICAL) return AXIS_CMD_UNSUPPORTED_MODE;
     now = BoardIO_GetTickMs();
     lifetime_ms = (lifetime_ticks * 32U + 999U) / 1000U;
     /* Only an auxiliary validity window for the unchanged core. The original
@@ -267,13 +271,23 @@ uint32_t AxisCommandPort_GetEpoch(void)
     return epoch;
 }
 
-const AxisCommandFrame *AxisCommandPort_BeginCycle(uint32_t now, uint32_t ready)
+const AxisCommandFrame *AxisCommandPort_BeginCycle(uint32_t now, AxisCommandReadiness inputs)
 {
+    uint32_t ready;
 #if AXIS_COMMAND_BENCH_ENABLE
     CommandTime candidate = pending_time;
     uint32_t candidate_seq = command_core.pending_ready ? command_core.last_accepted_seq : 0U;
     GuardTimedCommands();
 #endif
+    /* A competing request must never select the prerequisites of the
+     * active operation. Reject an ineligible start before issuing a receipt. */
+    if (command_core.active_valid)
+        ready = (command_core.active.opcode == AXIS_CMD_CALIBRATE_ELECTRICAL)
+              ? inputs.calibration : inputs.speed;
+    else
+        ready = inputs.idle && command_core.pending_ready &&
+            ((command_core.pending.opcode == AXIS_CMD_CALIBRATE_ELECTRICAL)
+                ? inputs.calibration : inputs.speed);
     if (((command_core.active_valid != 0U) && (ready == 0U)) ||
         ((AxisCommand_NeedsDisarm(&command_core, now, board_fault_mask) != 0U) &&
          ((command_core.active_valid != 0U) || (command_core.stop_pending != 0U) ||
@@ -293,6 +307,14 @@ const AxisCommandFrame *AxisCommandPort_BeginCycle(uint32_t now, uint32_t ready)
     return command_core.active_valid != 0U ? &command_core.active : NULL;
 }
 
+#if AXIS_COMMAND_BENCH_ENABLE
+uint8_t AxisCommandPort_BeginBenchCycle(uint32_t now, uint8_t ready)
+{
+    const AxisCommandReadiness inputs = { .idle = 1U, .speed = ready, .calibration = 0U };
+    return (uint8_t)(AxisCommandPort_BeginCycle(now, inputs) != NULL);
+}
+#endif
+
 uint32_t AxisCommandPort_FinalPermit(uint32_t now)
 {
     uint32_t permit;
@@ -310,7 +332,7 @@ uint32_t AxisCommandPort_FinalPermit(uint32_t now)
     return permit;
 }
 
-void AxisCommandPort_RejectActive(uint32_t reason)
+void AxisCommandPort_CloseActive(uint32_t reason)
 {
     BoardSafety_DisableOutputs();
     AxisCommand_Revoke(&command_core, reason);

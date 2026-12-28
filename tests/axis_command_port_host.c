@@ -11,6 +11,9 @@
 #include <stdlib.h>
 #include <string.h>
 
+static const AxisCommandReadiness ready_speed = {1U, 1U, 0U};
+static const AxisCommandReadiness not_ready = {1U, 0U, 0U};
+
 static unsigned assertions;
 #define CHECK(x) do { assertions++; if (!(x)) { \
     fprintf(stderr, "FAIL %s:%d: %s\n", __FILE__, __LINE__, #x); exit(1); } } while (0)
@@ -46,7 +49,7 @@ static void DispatchIrq(void)
     CHECK(host_mask == 0U);
     host_ipsr = 25U;
     irq_calls++;
-    (void)AxisCommandPort_BeginCycle(host_now, 1U);
+    (void)AxisCommandPort_BeginCycle(host_now, ready_speed);
     (void)AxisCommandPort_FinalPermit(host_now);
     host_ipsr = saved_ipsr;
 }
@@ -508,7 +511,7 @@ static void TestReceiptActiveLoss(void)
         else
         {
             host_ipsr = 25U;
-            CHECK(AxisCommandPort_BeginCycle(host_now, 0U) == NULL);
+            CHECK(AxisCommandPort_BeginCycle(host_now, not_ready) == NULL);
             CHECK(AxisCommandPort_FinalPermit(host_now) == 0U); host_ipsr = 0U;
         }
         CheckReceiptUnchanged(&applied);
@@ -536,7 +539,7 @@ static void TestReceiptRejectedAndRetained(void)
     f = Frame(AxisCommandPort_GetEpoch(), AXIS_CMD_START, 100.0f, 1.0f, 500U);
     CHECK(AxisCommandPort_Submit(&f, &seq) == AXIS_CMD_OK);
     host_ipsr = 25U;
-    CHECK(AxisCommandPort_BeginCycle(host_now, 0U) == NULL);
+    CHECK(AxisCommandPort_BeginCycle(host_now, not_ready) == NULL);
     CHECK(AxisCommandPort_FinalPermit(host_now) == 0U); host_ipsr = 0U;
     rejected = Receipt();
     CHECK(rejected.command_seq == seq && rejected.result == AXIS_CMD_NOT_READY && rejected.control_seq == 3U);
@@ -585,7 +588,7 @@ static void TestReceiptPendingCancellation(void)
         if (mode == 4U)
         {
             host_ipsr = 25U;
-            CHECK(AxisCommandPort_BeginCycle(host_now, 0U) == NULL);
+            CHECK(AxisCommandPort_BeginCycle(host_now, not_ready) == NULL);
             CHECK(AxisCommandPort_FinalPermit(host_now) == 0U); host_ipsr = 0U;
         }
         else RequestIrq();
@@ -653,12 +656,27 @@ static void TestTimedContextAndProfile(void)
     CHECK(AxisCommandPort_SubmitTimed(&f, 0U, 1U, &seq) == AXIS_CMD_INVALID);
     kernel_state = osKernelRunning;
 #if AXIS_COMMAND_BENCH_ENABLE
+    {
+        AxisCommandFrame calibration = Frame(1U, AXIS_CMD_CALIBRATE_ELECTRICAL, 0.0f, 0.0f, 500U);
+        calibration.control_mode = AXIS_CMD_CALIBRATION_MODE;
+        CHECK(AxisCommandPort_Submit(&calibration, &seq) == AXIS_CMD_UNSUPPORTED_MODE);
+        CHECK(AxisCommandPort_SubmitTimed(&calibration, 0U, 100U, &seq) == AXIS_CMD_UNSUPPORTED_MODE);
+        CHECK(seq == 0U && lease_calls == 0U);
+    }
     CHECK(AxisCommandPort_SubmitTimed(&f, 65536U, 1U, &seq) == AXIS_CMD_INVALID);
     CHECK(AxisCommandPort_SubmitTimed(&f, 0U, 0U, &seq) == AXIS_CMD_INVALID);
     CHECK(AxisCommandPort_SubmitTimed(&f, 0U, 31251U, &seq) == AXIS_CMD_INVALID);
     CHECK(seq == 0U && lease_calls == 0U && disables == 0U);
     CHECK(AxisCommandPort_SubmitTimed(&f, 0U, 31250U, &seq) == AXIS_CMD_OK);
-    RequestIrq(); CHECK(Snapshot().active.expires_tick_ms == 1000U);
+    host_ipsr = 25U;
+    CHECK(AxisCommandPort_BeginBenchCycle(host_now, 1U) == 1U);
+    CHECK(AxisCommandPort_FinalPermit(host_now) == 1U);
+    host_ipsr = 0U;
+    CHECK(Snapshot().active.expires_tick_ms == 1000U);
+    host_ipsr = 25U;
+    CHECK(AxisCommandPort_BeginBenchCycle(host_now, 0U) == 0U);
+    CHECK(!AxisCommandPort_FinalPermit(host_now) && !board_output_enabled);
+    host_ipsr = 0U;
 #else
     CHECK(AxisCommandPort_SubmitTimed(&f, 0U, 100U, &seq) == AXIS_CMD_UNSUPPORTED_MODE);
     CHECK(seq == 0U && disables == 0U);
@@ -865,14 +883,14 @@ static void TestTimedMetadataLifecycle(void)
         Reset(); f = Frame(1U, AXIS_CMD_START, 100.0f, 1.0f, 500U);
         CHECK(AxisCommandPort_SubmitTimed(&f, 0U, 10U, &seq) == AXIS_CMD_OK);
         host_ipsr = 25U;
-        if (mode == 0U) (void)AxisCommandPort_BeginCycle(host_now, 0U);
+        if (mode == 0U) (void)AxisCommandPort_BeginCycle(host_now, not_ready);
         else if (mode == 1U)
         {
             host_ipsr = 0U; CHECK(AxisCommandPort_Stop(&ticket) == AXIS_CMD_OK); host_ipsr = 25U;
-            (void)AxisCommandPort_BeginCycle(host_now, 1U);
+            (void)AxisCommandPort_BeginCycle(host_now, ready_speed);
         }
-        else if (mode == 2U) AxisCommandPort_RejectActive(AXIS_CMD_NOT_READY);
-        else { clock_tick = 10U; (void)AxisCommandPort_BeginCycle(host_now, 1U); }
+        else if (mode == 2U) AxisCommandPort_CloseActive(AXIS_CMD_NOT_READY);
+        else { clock_tick = 10U; (void)AxisCommandPort_BeginCycle(host_now, ready_speed); }
         host_ipsr = 0U;
         f = Frame(AxisCommandPort_GetEpoch(), AXIS_CMD_START, 100.0f, 1.0f, 500U);
         CHECK(AxisCommandPort_Submit(&f, &other_seq) == AXIS_CMD_OK);

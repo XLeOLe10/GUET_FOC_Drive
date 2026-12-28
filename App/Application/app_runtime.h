@@ -2,9 +2,18 @@
 #define APP_RUNTIME_H
 #include <stdint.h>
 #include "board_config.h"
+#include "drive_diagnostics.h"
 #include "board_io.h"
 
 #if AXIS_COMMAND_BENCH_ENABLE
+extern volatile uint32_t app_stack_probe_enabled;
+/* Bench Idle hook only, no input or return. Consume at most one queued
+ * sample. Count a drop on stale/busy/failure, release the slot after checking
+ * for preemption. On success the USART1 IRQ borrows the buffer until ready. */
+void AppRuntime_ServiceIdleTelemetry(void);
+#endif
+
+#if AXIS_COMMAND_BENCH_ENABLE && DRIVE_DIAGNOSTICS_ENABLE
 /* One frozen real-gap event. All durations are elapsed time including IRQs.
  * The four previous_* fields belong to ONE previous task iteration, not maxima.
  * Until captured=1, UINT32_MAX in these four fields means NOT CAPTURED.
@@ -25,12 +34,6 @@ typedef struct {
     uint32_t dwt_ready;
 } AppGapTrace;
 extern volatile AppGapTrace app_gap_trace;
-extern volatile uint32_t app_stack_probe_enabled;
-/* Bench Idle hook only, no input or return. Consume at most one queued
- * sample. Count a drop on stale/busy/failure, release the slot after checking
- * for preemption. On success the USART1 IRQ borrows the buffer until ready. */
-void AppRuntime_ServiceIdleTelemetry(void);
-
 #define APP_READY_LOSS_POSITION  (1UL << 0)
 #define APP_READY_LOSS_SPEED     (1UL << 1)
 #define APP_READY_LOSS_DWT_AGE   (1UL << 2)
@@ -111,7 +114,10 @@ uint32_t AppRuntime_GetBootIdentity(uint32_t words[4]);
  * masked, prepares PWM after calibration, submits or queues telemetry and
  * counts drops. CanStep polls one Bench transaction step, never drives PWM.
  * FastISR owns live control and CCR submission, reads ADC and the resolver
- * snapshot, and rechecks permission under PRIMASK. Veto removes enable. */
+ * snapshot, and rechecks permission under PRIMASK. Veto removes enable.
+ * Pass device health to Axis for admission. If Axis requests completion,
+ * recheck feedback age, turn outputs off, then retire the operation with
+ * the result supplied by Axis. No automatic restart. */
 void AppRuntime_Init(void);           /* main, before scheduler */
 void AppRuntime_TaskStart(void);      /* appTask, once */
 void AppRuntime_ResolverStep(void);   /* appTask, scheduled acquisition */

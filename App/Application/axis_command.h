@@ -37,6 +37,10 @@ uint32_t AxisCommandPort_BindPublisher(void *task);
  * Does NOT check current fault/ready/epoch/time, publish, or renew permission.
  * Wrong task/ISR/kernel context returns AXIS_CMD_INVALID_CONTEXT. */
 uint32_t AxisCommandPort_CheckTargets(float speed_target_rpm, float iq_limit_a);
+/* Bound task only. A local CALIBRATE_ELECTRICAL frame uses CALIBRATION_MODE,
+ * zero speed/Iq fields, current epoch and a bounded lease in ms. Normal limits
+ * and the same STOP/fault rules apply. Bench/timed CAN reject this operation.
+ * Success queues a copy, returns its seq, never arms outputs. */
 uint32_t AxisCommandPort_Submit(const AxisCommandFrame *request, uint32_t *seq);
 /* publisher only; Bench-only hardware-timed publication. origin_tick is the
  * original first-frame SOF (0..65535), lifetime_ticks is 1..31250 at nominal
@@ -53,11 +57,23 @@ void AxisCommandPort_ObserveTime(void);
 uint32_t AxisCommandPort_Stop(uint32_t *ticket);
 uint32_t AxisCommandPort_GetEpoch(void);
 
-/* TIM1 IRQ0 only. Borrowed frame pointer is valid only within this ISR.
- * board_safety performs hardware disarm BEFORE revoking software state. */
-const AxisCommandFrame *AxisCommandPort_BeginCycle(uint32_t now, uint32_t ready);
+/* Runtime in TIM1 IRQ0 only, exclusive consumer. now is the current ms tick.
+ * For a new operation require idle. The two other flags describe the current
+ * prerequisites for each operation, including renewal. This tick only.
+ * Returns the borrowed active frame or NULL. Disable hardware before
+ * revoking a live command. FinalPermit rechecks time/fault before output. */
+const AxisCommandFrame *AxisCommandPort_BeginCycle(uint32_t now, AxisCommandReadiness inputs);
+#if defined(AXIS_COMMAND_BENCH_ENABLE) && AXIS_COMMAND_BENCH_ENABLE
+/* Same TIM1 ownership, ms tick and disarm rules as BeginCycle. Bench only:
+ * ready is a Boolean software prerequisite. Return protocol permission only.
+ * Never expose an executable frame or enable power in this profile. */
+uint8_t AxisCommandPort_BeginBenchCycle(uint32_t now, uint8_t ready);
+#endif
 uint32_t AxisCommandPort_FinalPermit(uint32_t now);
-void AxisCommandPort_RejectActive(uint32_t reason);
+/* TIM1 closes a faulted, rejected or completed operation. Disable hardware
+ * first, invalidate the epoch, publish reason (including CALIBRATED). No
+ * return value or implicit restart. Never called by the task publisher. */
+void AxisCommandPort_CloseActive(uint32_t reason);
 
 extern volatile uint32_t axis_command_configured;
 extern volatile uint32_t axis_command_epoch;

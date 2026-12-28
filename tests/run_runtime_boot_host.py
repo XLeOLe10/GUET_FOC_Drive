@@ -411,6 +411,36 @@ typedef struct { volatile uint32_t CR1, CNT, SR; } HostTim;
 #define TIM_CR1_DIR (1U << 4)
 static HostAdc adc[3];
 static HostAdcHandle handles[3];
+#ifndef TEST_ADC_TRACE
+/* Default Bench has no timer/trace stubs. Exercise every JEOS combination.
+ * Failed checks keep all flags. Success clears JEOS/JEOC on all three ADCs. */
+#if DRIVE_DIAGNOSTICS_ENABLE
+#error "Diagnostic traces must be opt-in"
+#endif
+#define hadc1 handles[0]
+#define hadc2 handles[1]
+#define hadc3 handles[2]
+#define __HAL_ADC_GET_FLAG(h, f) ((h)->Instance->ISR & (f))
+#define __HAL_ADC_CLEAR_FLAG(h, f) ((h)->Instance->ISR &= ~(f))
+#include "current_adc_phase_under_test.h"
+int main(void)
+{
+    unsigned mask, i;
+    uint32_t flags[3];
+    for (mask = 0U; mask < 8U; mask++) {
+        for (i = 0U; i < 3U; i++) {
+            handles[i].Instance = &adc[i];
+            flags[i] = ADC_FLAG_JEOC | 1U | ((mask & (1U << i)) ? ADC_FLAG_JEOS : 0U);
+            adc[i].ISR = flags[i];
+        }
+        if (CurrentSense_HasNewSample() != (mask == 7U)) return 1;
+        for (i = 0U; i < 3U; i++)
+            if (adc[i].ISR != (mask == 7U ? 1U : flags[i])) return 2;
+    }
+    puts("PASS: default Bench ADC checks all 8 JEOS combinations without tracing");
+    return 0;
+}
+#else
 static HostDwt dwt;
 static HostTim timer;
 static unsigned assertions, events[32], event_count, clear_count;
@@ -592,6 +622,7 @@ int main(void)
     printf("PASS: %u ADC phase diagnostic assertions (actual current_sense block)\n", assertions);
     return 0;
 }
+#endif
 """
 
 
@@ -604,7 +635,7 @@ def check_adc_runtime_order(repo, source):
     positions = [gate.index(text) for text in (
         "if (sample_ok == 0U) reason |= BOARD_FAULT_ADC_FRAME;",
         "uint32_t capture_adc_fault =", "BoardSafety_LatchFault(reason);",
-        "AxisCommandPort_RejectActive(AXIS_CMD_FAULT);", "command_permit = 0U;",
+        "AxisCommandPort_CloseActive(AXIS_CMD_FAULT);", "command_permit = 0U;",
         "CommitDuty(AxisMachine_Disarm(CurrentFeedback_IsReady(), board_fault_mask));", "if (capture_adc_fault != 0U)")]
     assert positions == sorted(positions)
     assert re.search(r"capture_adc_fault\s*=.*?board_fault_mask == 0U.*?command_permit != 0U.*?sample_ok == 0U", gate, re.S)
@@ -1166,7 +1197,10 @@ static void CheckMissingDoesNotAdvance(void)
 {
     static const uint16_t first[4] = {111U, 222U, 333U, 444U};
     static const uint16_t later[4] = {3111U, 3222U, 3333U, 3444U};
-    uint32_t saved_sequence = sample_sequence, saved_settle = calibration.settle_count, saved_cal = calibration.cal_count;
+#if DRIVE_DIAGNOSTICS_ENABLE
+    uint32_t saved_sequence = sample_sequence;
+#endif
+    uint32_t saved_settle = calibration.settle_count, saved_cal = calibration.cal_count;
     uint32_t saved_u = calibration.sum_u, saved_v = calibration.sum_v, saved_w = calibration.sum_w;
     uint8_t saved_ready = CurrentFeedback_IsReady();
     float saved_bus = current.vbus, saved_id = foc.feedback.id_a, saved_iq = foc.feedback.iq_a;
@@ -1179,7 +1213,10 @@ static void CheckMissingDoesNotAdvance(void)
 #endif
     CHECK(foc.feedback.current_valid == 0U);
     CHECK(checks == 1U && reads == 0U && raw_accesses == 0U);
-    CHECK(sample_sequence == saved_sequence && calibration.settle_count == saved_settle && calibration.cal_count == saved_cal);
+    CHECK(calibration.settle_count == saved_settle && calibration.cal_count == saved_cal);
+#if DRIVE_DIAGNOSTICS_ENABLE
+    CHECK(sample_sequence == saved_sequence);
+#endif
     CHECK(calibration.sum_u == saved_u && calibration.sum_v == saved_v && calibration.sum_w == saved_w);
     CHECK(CurrentFeedback_IsReady() == saved_ready && current.vbus == saved_bus);
     CHECK(foc.feedback.id_a == saved_id && foc.feedback.iq_a == saved_iq && park_calls == saved_park_calls);
@@ -1197,14 +1234,20 @@ static void Calibrate(void)
     for (i = 1U; i <= 2000U; i++) {
         CHECK(Iteration(1U, 1U, baseline, later, 0.1f, 0.9f) == 1U);
         CheckReadOnce();
-        CHECK(sample_sequence == i && calibration.settle_count == i && calibration.cal_count == 0U);
+        CHECK(calibration.settle_count == i && calibration.cal_count == 0U);
+#if DRIVE_DIAGNOSTICS_ENABLE
+        CHECK(sample_sequence == i);
+#endif
         CHECK(calibration.sum_u == 0U && calibration.sum_v == 0U && calibration.sum_w == 0U && CurrentFeedback_IsReady() == 0U);
         if (i == 1000U) CheckMissingDoesNotAdvance();
     }
     for (i = 1U; i <= 4096U; i++) {
         CHECK(Iteration(1U, 1U, baseline, later, 0.1f, 0.9f) == 1U);
         CheckReadOnce();
-        CHECK(sample_sequence == 2000U + i && calibration.settle_count == 2000U && calibration.cal_count == i);
+        CHECK(calibration.settle_count == 2000U && calibration.cal_count == i);
+#if DRIVE_DIAGNOSTICS_ENABLE
+        CHECK(sample_sequence == 2000U + i);
+#endif
         CHECK(calibration.sum_u == 1000U * i && calibration.sum_v == 2000U * i && calibration.sum_w == 3000U * i);
         CHECK(CurrentFeedback_IsReady() == (uint8_t)(i == 4096U));
         if (i == 2048U) CheckMissingDoesNotAdvance();
@@ -1221,7 +1264,10 @@ int main(void)
     unsigned i;
     for (i = 0U; i < 3U; i++) raw_handles[i].Instance = &raw_adc[i];
     CurrentFeedback_Init();
-    CHECK(CurrentFeedback_IsReady() == 0U && sample_sequence == 0U);
+    CHECK(CurrentFeedback_IsReady() == 0U);
+#if DRIVE_DIAGNOSTICS_ENABLE
+    CHECK(sample_sequence == 0U);
+#endif
     CheckMissingDoesNotAdvance();
     Calibrate();
 #if AXIS_COMMAND_BENCH_ENABLE
@@ -1230,10 +1276,15 @@ int main(void)
     CHECK(Iteration(1U, 1U, changed, sample, 0.25f, Value_PI / 2.0f) == 1U);
 #endif
     CheckReadOnce();
-    CHECK(sample_sequence == 6097U && CurrentFeedback_IsReady() == 1U);
+    CHECK(CurrentFeedback_IsReady() == 1U);
+#if DRIVE_DIAGNOSTICS_ENABLE
+    CHECK(sample_sequence == 6097U);
+#endif
     /* Independent physical values: one ADC code is 0.030517578125 A at the
      * existing board scaling. U diagnostic differs from reconstructed U. */
+#if DRIVE_DIAGNOSTICS_ENABLE
     CHECK(Near(current.ia_adc, -3.0517578125f));
+#endif
     CHECK(Near(current.ib, -0.30517578125f) && Near(current.ic, 0.6103515625f));
     CHECK(Near(current.ia, -0.30517578125f));
     CHECK(Near(current.vbus, 800.0f * 3.3f * 301.0f / 4096.0f));
@@ -1248,9 +1299,13 @@ int main(void)
     CHECK(Iteration(1U, 1U, sample, sample, Value_PI / 2.0f, 0.0f) == 1U);
     CheckReadOnce(); CHECK(observed_angle == 0.0f && park_calls == 2U);
     CHECK(Near(foc.feedback.id_a, foc.feedback.alpha_a) && Near(foc.feedback.iq_a, foc.feedback.beta_a));
+#if DRIVE_DIAGNOSTICS_ENABLE
     sample_sequence = UINT32_MAX;
+#endif
     CHECK(Iteration(1U, 1U, sample, sample, 0.4f, 0.7f) == 1U);
+#if DRIVE_DIAGNOSTICS_ENABLE
     CHECK(sample_sequence == 0U); /* Wrap does not invalidate a fresh frame. */
+#endif
     CHECK(sin_calls == 3U);
     OpenFOC_Run_20kHz(1U);
     CHECK(sin_calls == 4U && observed_angle == 0.0f);
@@ -1608,6 +1663,12 @@ def check_early_adc_order(source, early_block, process_block):
         "AxisCommandPort_BeginCycle(", "OpenFOC_SetRotorFeedback(", "AxisMachine_RunSlow();",
         "/* ADC RAW PROCESS BEGIN", "if (sample_ok == 0U) reason |= BOARD_FAULT_ADC_FRAME;")]
     assert order == sorted(order)
+    # Admission, execution mode and completion reason must stay inside Axis.
+    assert not any(token in fast for token in (
+        "AXIS_STATE_", "AxisMachine_State(", "AxisMachine_ElectricalReady(",
+        "AxisMachine_CalibrationDue(", "AxisMachine_CompleteCalibration(",
+        "AXIS_CMD_CALIBRATED", "AXIS_CMD_CALIBRATE_ELECTRICAL", "->opcode", "readiness."))
+    assert "AxisMachine_Readiness(" in fast and "AxisCommandPort_BeginBenchCycle(" in fast
     # Both targets retain their own command boundary. Bench always feeds
     # NULL to the state machine, even when its protocol test has a permit.
     assert "CommitDuty(AxisMachine_BeginCycle(NULL, ready_current, board_fault_mask));" in fast
@@ -1615,16 +1676,19 @@ def check_early_adc_order(source, early_block, process_block):
     order = [fast.index(text) for text in (
         "AxisMachine_BeginCycle(", "OpenFOC_SetRotorFeedback(", "AxisMachine_RunSlow();",
         "/* ADC RAW PROCESS BEGIN", "OpenFOC_SetPhaseCurrent(", "CommitDuty(AxisMachine_RunFast());",
-        "active_phase = AxisMachine_IsActive();", "AxisCommandPort_FinalPermit(",
-        "BoardSafety_SetOutputsEnabled((uint8_t)(allow && active_phase));",
-        "AxisStatus_Publish(", "__set_PRIMASK(saved);", "CommitDuty(AxisMachine_EndCycle(")]
+        "output = AxisMachine_OutputDecision();", "AxisCommandPort_FinalPermit(",
+        "was_enabled = board_output_enabled;", "if (output.finish)", "APP_FEEDBACK_FRESH(end_ms,",
+        "BoardSafety_SetOutputsEnabled((uint8_t)(allow && output.drive));",
+        "AxisStatus_Publish(", "__set_PRIMASK(saved);", "if (output.finish && command_permit)",
+        "AxisMachine_CompleteOperation(", "AxisCommandPort_CloseActive(result);",
+        "CommitDuty(AxisMachine_EndCycle(")]
     assert order == sorted(order)
     assert fast.count("CurrentSense_HasNewSample()") == fast.count("CurrentSense_GetRaw(") == 2
     for block in (early_block, process_block):
         assert re.search(r"sample_ok = CurrentSense_HasNewSample\(\);\s*if \(sample_ok != 0U\)\s*\{\s*CurrentSense_GetRaw\(", block)
     assert "#if !AXIS_COMMAND_BENCH_ENABLE" in process_block
     assert "OpenFOC_SetPhaseCurrent(sample_ok ? CurrentFeedback_Process(&raw) : NULL);" in process_block
-    return "PASS: source order for Bench early ADC, Axis slow/fast, final permit, output, status and late reset. Not a complete FastISR or physical same-frame timing model.\n"
+    return "PASS: source order for Bench early ADC, Axis slow/fast, final permit, output, status and late reset. Axis owns operation policy. Physical sampling time not covered.\n"
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
@@ -1678,6 +1742,7 @@ def main():
     ready_exe = out / "runtime_ready_loss_host.exe"
     ready_command = [args.compiler, "-std=c99", "-O2", "-Wall", "-Wextra", "-Werror", "-pedantic",
                      "-DAXIS_COMMAND_BENCH_ENABLE=1", "-DBOARD_POWER_STAGE_MODE=0",
+                     "-DDRIVE_DIAGNOSTICS_ENABLE=1",
                      "-I", str(repo / "App/Application"), "-I", str(repo / "App/Algorithm"), "-I", str(repo / "App/Common"), "-I", str(repo / "App/Service"), "-I", str(repo / "App/Board"), "-I", str(repo / "Core/Inc"), "-I", str(out),
                      str(out / "runtime_ready_loss_host.c"), "-o", str(ready_exe)]
     log += ["Ready-loss production block SHA256: " + hashlib.sha256(ready_block.encode()).hexdigest() + "\n"]
@@ -1753,7 +1818,8 @@ def main():
                    "-I", str(repo / "App/Application"), "-I", str(repo / "App/Algorithm"), "-I", str(repo / "App/Common"), "-I", str(repo / "App/Service"), "-I", str(repo / "App/Board"), "-I", str(repo / "Core/Inc"), "-I", str(out),
                    str(out / "current_adc_phase_host.c"), "-o", str(adc_exe)]
     log += ["ADC phase production block SHA256: " + hashlib.sha256(adc_block.encode()).hexdigest() + "\n"]
-    for cmd in (adc_command, [str(adc_exe)]):
+    trace_command = [*adc_command, "-DDRIVE_DIAGNOSTICS_ENABLE=1", "-DTEST_ADC_TRACE"]
+    for cmd in (adc_command, [str(adc_exe)], trace_command, [str(adc_exe)]):
         proc = subprocess.run(cmd, cwd=repo, env=env, text=True, errors="replace",
                               stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
         log += ["COMMAND: "+subprocess.list2cmdline(cmd)+"\n", proc.stdout,
@@ -1849,12 +1915,14 @@ def main():
     # Keep this hardware-header placeholder solely inside the generated build fixture.
     (out / "main.h").write_text("#ifndef HOST_MATH_MAIN_H\n#define HOST_MATH_MAIN_H\n#include <stdint.h>\n#endif\n", encoding="utf-8", newline="\n")
     (out / "runtime_adc_early_host.c").write_text(ADC_EARLY_HARNESS, encoding="utf-8", newline="\n")
-    for bench in (1, 0):
+    for bench, diagnostics in ((1, 0), (0, 0), (1, 1), (0, 1)):
+        print("ADC feedback diagnostics=" + str(diagnostics))
         early_exe = out / ("runtime_adc_early_bench.exe" if bench else "runtime_adc_late_normal.exe")
         # Link the actual calculation path with only Algorithm, Common and
         # the board's configuration/data headers. No command module or HAL.
         early_command = [args.compiler, "-std=c99", "-O2", "-Wall", "-Wextra", "-Werror", "-pedantic",
                          "-DAXIS_COMMAND_BENCH_ENABLE=" + str(bench),
+                         "-DDRIVE_DIAGNOSTICS_ENABLE=" + str(diagnostics),
                          "-DBOARD_POWER_STAGE_MODE=" + str(0 if bench else 1),
                          "-I", str(out), "-I", str(repo / "App/Algorithm"),
                          "-I", str(repo / "App/Common"), "-I", str(repo / "App/Board"),

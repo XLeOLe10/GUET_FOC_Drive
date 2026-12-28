@@ -47,7 +47,7 @@ void CurrentSense_Start(void)
 }
 
 /* ADC CHECK TRACE BEGIN: tested from this production block on the host. */
-#if AXIS_COMMAND_BENCH_ENABLE
+#if AXIS_COMMAND_BENCH_ENABLE && DRIVE_DIAGNOSTICS_ENABLE
 /* TIM1 is the sole runtime writer. This private scratch is valid only for
  * the just-failed check; app_runtime freezes it after its normal fault gate. */
 typedef struct {
@@ -119,7 +119,7 @@ void CurrentSense_CaptureFault(uint32_t body_entry_cycles,
 
 uint8_t CurrentSense_HasNewSample(void)
 {
-#if AXIS_COMMAND_BENCH_ENABLE
+#if AXIS_COMMAND_BENCH_ENABLE && DRIVE_DIAGNOSTICS_ENABLE
   uint32_t check_cycles = DWT->CYCCNT;
   uint32_t isr;
   missing_check.first_missing_adc = 0U; /* No stale failure survives a new check. */
@@ -155,7 +155,7 @@ uint8_t CurrentSense_HasNewSample(void)
   __HAL_ADC_CLEAR_FLAG(&hadc1, ADC_FLAG_JEOS | ADC_FLAG_JEOC);
   __HAL_ADC_CLEAR_FLAG(&hadc2, ADC_FLAG_JEOS | ADC_FLAG_JEOC);
   __HAL_ADC_CLEAR_FLAG(&hadc3, ADC_FLAG_JEOS | ADC_FLAG_JEOC);
-#if AXIS_COMMAND_BENCH_ENABLE
+#if AXIS_COMMAND_BENCH_ENABLE && DRIVE_DIAGNOSTICS_ENABLE
   previous_check_cycles = check_cycles;
   previous_check_valid = 1U;
   previous_success_check_cycles = check_cycles;

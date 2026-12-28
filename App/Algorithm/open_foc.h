@@ -22,16 +22,24 @@ void OpenFOC_ResetMotion(void);
  * command validation, permission or hardware access. Only the private
  * command, speed-control mode (on input) and Watch fields are updated. */
 void OpenFOC_ApplyCommand(const FOC_Command *command);
+#if DRIVE_DIAGNOSTICS_ENABLE
 /* Init or Axis in TIM1. Copy active and alignment flags (0/1) into Watch
  * only. No return, failure path, control-state changes or hardware access. */
 void OpenFOC_MirrorControl(uint8_t running, uint8_t aligning);
+#endif
 void OpenFOC_SetRotorFeedback(float angle_rad, float rpm, uint8_t valid);
 void OpenFOC_SetPhaseCurrent(const CurrentFeedback *sample);
 void OpenFOC_GetSpeed(volatile float *reference, volatile float *measured);
 
+/* Axis only in TIM1. BeginAlignment resets PI, Step holds zero Iq. Finish
+ * uses this tick's rotor [rad] and current validity, returns 1 on a new
+ * RAM offset or 0 without writing. BeginSpeedLoop starts a separate run
+ * from the latest speed [rpm]. No arguments, outputs or hardware access
+ * except for the Finish result and private single-owner controller state. */
 void OpenFOC_BeginAlignment(void);
 void OpenFOC_StepAlignment(void);
-void OpenFOC_FinishAlignment(void);
+uint8_t OpenFOC_FinishAlignment(void);
+void OpenFOC_BeginSpeedLoop(void);
 void OpenFOC_Ramp_1ms(void);
 /* Axis in TIM1 after the optional speed PI, before the current PI.
  * No arguments or return. Clamp Iq reference, speed output and integral

@@ -24,7 +24,8 @@
 
 #define RESOLVER_DYNAMIC_TEST_LOCKOUT 0U
 
-/* Device fault bits remain diagnostic-only. Transport/age validity is enforced.
+/* Electrical calibration additionally rejects resolver fault bits. Other
+ * operations retain transport/age checks and diagnostic-only device bits.
  * No automatic fault clear or automatic restart in this initial integration. */
 volatile uint8_t resolver_dynamic_test_lockout_active = RESOLVER_DYNAMIC_TEST_LOCKOUT;
 volatile uint32_t foc_isr_last_cycles = 0U;
@@ -134,6 +135,9 @@ static volatile uint8_t power_pwm_prepared;
 static uint8_t speed_loop_divider;
 #if AXIS_COMMAND_BENCH_ENABLE
 static volatile uint32_t command_bench_ready; /* atomic scalar TIM1 -> canTask */
+#endif
+
+#if AXIS_COMMAND_BENCH_ENABLE && DRIVE_DIAGNOSTICS_ENABLE
 volatile AppGapTrace app_gap_trace = {
     0U, UINT32_MAX, UINT32_MAX, UINT32_MAX, UINT32_MAX,
     0U, 0U, 0U, 0U, 0U, 0U, 0U, 0U
@@ -256,7 +260,7 @@ static void RecordCriticalCycles(uint32_t started)
     }
 }
 
-#if AXIS_COMMAND_BENCH_ENABLE
+#if AXIS_COMMAND_BENCH_ENABLE && DRIVE_DIAGNOSTICS_ENABLE
 volatile AppReadyLossTrace app_ready_loss_trace;
 static volatile uint32_t app_task_phase;
 /* FastISR body-start history, not hardware IRQ-entry or total IRQ duration. */
@@ -303,7 +307,9 @@ static void CaptureReadyLoss(uint32_t previous_permit, uint32_t epoch_before,
     app_ready_loss_trace.captured = 1U;
 }
 /* READY LOSS TRACE END */
+#endif
 
+#if AXIS_COMMAND_BENCH_ENABLE
 /* canTask reads diagnostic mirrors on STATUS/FAULT and STOP result rereads.
  * PRIMASK excludes TIM1 IRQ0 while copying. Mirrors can reflect different
  * publication times (e.g. fault before next permit update); never authorize
@@ -585,7 +591,7 @@ void AppRuntime_TaskStart(void)
 
 void AppRuntime_ResolverStep(void)
 {
-#if AXIS_COMMAND_BENCH_ENABLE
+#if AXIS_COMMAND_BENCH_ENABLE && DRIVE_DIAGNOSTICS_ENABLE
     uint32_t entry_cycles = DWT->CYCCNT;
     uint32_t gap_before = ad2s_sample_gap_count;
     AppWorkTiming work_timing;
@@ -594,7 +600,7 @@ void AppRuntime_ResolverStep(void)
     app_task_phase = 1U;
 #endif
     AD2S1210_Run_1kHz();
-#if AXIS_COMMAND_BENCH_ENABLE
+#if AXIS_COMMAND_BENCH_ENABLE && DRIVE_DIAGNOSTICS_ENABLE
     work_timing.acquisition_end_cycles = DWT->CYCCNT;
     work_timing.acquisition_cycles = (uint32_t)(work_timing.acquisition_end_cycles - entry_cycles);
     /* TASK INTERVAL CHECK BEGIN */
@@ -606,7 +612,7 @@ void AppRuntime_ResolverStep(void)
     app_task_phase = 0U;
 #endif
     app_task_iterations++;
-#if AXIS_COMMAND_BENCH_ENABLE
+#if AXIS_COMMAND_BENCH_ENABLE && DRIVE_DIAGNOSTICS_ENABLE
     previous_work_timing = work_timing;
     previous_body_misses = app_task_deadline_misses;
     previous_work_ready = (uint32_t)(CurrentFeedback_IsReady() != 0U);
@@ -668,27 +674,34 @@ void AppRuntime_AxisStep(void)
 void AppRuntime_FastISR(void)
 {
     AD2S1210_FeedbackSnapshot snapshot;
-    const AxisCommandFrame *command_frame;
+    AxisOutputDecision output;
     uint8_t command_permit;
-    uint8_t active_phase;
+    uint8_t was_enabled;
     uint32_t started = DWT->CYCCNT;
     CurrentRaw raw;
     uint32_t now_ms;
     uint32_t now_cycles;
     uint32_t saved;
+#if DRIVE_DIAGNOSTICS_ENABLE
     uint32_t critical_started;
+#endif
     uint32_t elapsed;
     uint32_t status_inhibits = 0U;
     uint8_t feedback_fresh;
     uint8_t feedback_ok;
     uint8_t sample_ok;
     uint8_t allow;
-#if AXIS_COMMAND_BENCH_ENABLE
+#if AXIS_COMMAND_BENCH_ENABLE && DRIVE_DIAGNOSTICS_ENABLE
     uint32_t previous_permit;
     uint32_t epoch_before;
+#endif
+#if AXIS_COMMAND_BENCH_ENABLE
     uint32_t ready_current;
     uint32_t ready_lockout;
     uint32_t ready_fault;
+#else
+    const AxisCommandFrame *command_frame;
+    uint8_t ready;
 #endif
 
     if (runtime_started == 0U)
@@ -735,21 +748,23 @@ void AppRuntime_FastISR(void)
 #if AXIS_COMMAND_BENCH_ENABLE
     /* Software command readiness is separate from output permission. Power
      * remains compiled out; no test frame is installed in the FOC controller. */
+#if DRIVE_DIAGNOSTICS_ENABLE
     previous_permit = axis_command_permit;
     epoch_before = axis_command_epoch;
+#endif
     ready_current = CurrentFeedback_IsReady();
     ready_lockout = resolver_dynamic_test_lockout_active;
     ready_fault = board_fault_mask;
     command_bench_ready = (uint32_t)APP_CAN_ENABLE(1U, 1U,
         ready_current, feedback_ok, ready_fault, ready_lockout);
-    command_frame = AxisCommandPort_BeginCycle(now_ms, command_bench_ready);
-    command_permit = (uint8_t)(command_frame != NULL);
+    command_permit = AxisCommandPort_BeginBenchCycle(now_ms, (uint8_t)command_bench_ready);
     CommitDuty(AxisMachine_BeginCycle(NULL, ready_current, board_fault_mask));
 #else
+    ready = (uint8_t)APP_CAN_ENABLE(1U, power_pwm_prepared,
+        CurrentFeedback_IsReady(), feedback_ok, board_fault_mask,
+        resolver_dynamic_test_lockout_active);
     command_frame = AxisCommandPort_BeginCycle(now_ms,
-        (uint32_t)APP_CAN_ENABLE(1U, power_pwm_prepared,
-            CurrentFeedback_IsReady(), feedback_ok, board_fault_mask,
-            resolver_dynamic_test_lockout_active));
+        AxisMachine_Readiness(ready, (uint8_t)(snapshot.fault == 0U)));
     command_permit = (uint8_t)(command_frame != NULL);
     CommitDuty(AxisMachine_BeginCycle(command_frame, CurrentFeedback_IsReady(), board_fault_mask));
 #endif
@@ -787,15 +802,15 @@ void AppRuntime_FastISR(void)
         if (sample_ok == 0U) reason |= BOARD_FAULT_ADC_FRAME;
         if (reason != 0U)
         {
-#if AXIS_COMMAND_BENCH_ENABLE
+#if AXIS_COMMAND_BENCH_ENABLE && DRIVE_DIAGNOSTICS_ENABLE
             uint32_t capture_adc_fault = (uint32_t)((board_fault_mask == 0U) &&
                 (command_permit != 0U) && (sample_ok == 0U));
 #endif
             BoardSafety_LatchFault(reason);
-            AxisCommandPort_RejectActive(AXIS_CMD_FAULT);
+            AxisCommandPort_CloseActive(AXIS_CMD_FAULT);
             command_permit = 0U;
             CommitDuty(AxisMachine_Disarm(CurrentFeedback_IsReady(), board_fault_mask));
-#if AXIS_COMMAND_BENCH_ENABLE
+#if AXIS_COMMAND_BENCH_ENABLE && DRIVE_DIAGNOSTICS_ENABLE
             /* Freeze the driver's actual failed check only AFTER normal
              * fault/disarm. No live ADC flags are reread here. */
             if (capture_adc_fault != 0U)
@@ -813,7 +828,7 @@ void AppRuntime_FastISR(void)
     }
 
     /* State can veto output, never grant permission. TIM1 is the sole writer. */
-    active_phase = AxisMachine_IsActive();
+    output = AxisMachine_OutputDecision();
 
     /* Observe existing prerequisites. This diagnostic has no control authority. */
     if (axis_command_configured == 0U) status_inhibits |= AXIS_INHIBIT_COMMAND_CONFIG;
@@ -830,7 +845,9 @@ void AppRuntime_FastISR(void)
 #endif
     saved = __get_PRIMASK();
     __disable_irq();
+#if DRIVE_DIAGNOSTICS_ENABLE
     critical_started = DWT->CYCCNT;
+#endif
     command_permit = (uint8_t)AxisCommandPort_FinalPermit(BoardIO_GetTickMs());
     if (command_permit == 0U)
     {
@@ -839,27 +856,48 @@ void AppRuntime_FastISR(void)
     allow = (uint8_t)APP_CAN_ENABLE(command_permit, power_pwm_prepared,
         CurrentFeedback_IsReady(), (uint8_t)(feedback_ok && sample_ok),
         board_fault_mask, resolver_dynamic_test_lockout_active);
-    BoardSafety_SetOutputsEnabled((uint8_t)(allow && active_phase));
+    was_enabled = board_output_enabled;
+    if (output.finish)
+    {
+        /* A completed operation requests a fresh check before shutdown. */
+        uint32_t end_ms = BoardIO_GetTickMs();
+        uint32_t end_cycles = DWT->CYCCNT;
+        if (!APP_FEEDBACK_FRESH(end_ms, snapshot.sample_tick_ms,
+                    end_cycles, snapshot.sample_cycles, feedback_age_limit_cycles))
+        {
+            allow = 0U;
+            status_inhibits |= AXIS_INHIBIT_FEEDBACK_AGE;
+        }
+        status_inhibits |= AXIS_INHIBIT_NO_COMMAND;
+    }
+    BoardSafety_SetOutputsEnabled((uint8_t)(allow && output.drive));
     if (board_fault_mask != 0U) status_inhibits |= AXIS_INHIBIT_FAULT;
-    AxisStatus_Publish(board_output_enabled,
-        AxisMachine_IsAligning(), status_inhibits);
+    AxisStatus_Publish(board_output_enabled, output.aligning, status_inhibits);
     OpenFOC_GetSpeed(&telemetry_ref_rpm, &telemetry_feedback_rpm);
     __DMB();
+#if DRIVE_DIAGNOSTICS_ENABLE
     RecordCriticalCycles(critical_started);
+#endif
     __set_PRIMASK(saved);
+    /* Commit only after the final sample, permission check and hardware
+     * shutdown. Preserve an existing expiry/fault result on a veto. */
+    if (output.finish && command_permit)
+    {
+        uint32_t result = AxisMachine_CompleteOperation(
+            (uint8_t)(allow && !board_output_enabled), was_enabled, board_fault_mask);
+        AxisCommandPort_CloseActive(result);
+        command_permit = 0U;
+    }
     /* Any final expiry/fault already removed hardware permission. Reset PI
      * outside PRIMASK; TIM1 still owns these private control variables. */
     CommitDuty(AxisMachine_EndCycle(command_permit, CurrentFeedback_IsReady(), board_fault_mask));
-#if AXIS_COMMAND_BENCH_ENABLE
+#if AXIS_COMMAND_BENCH_ENABLE && DRIVE_DIAGNOSTICS_ENABLE
     /* Cold diagnostic only, after FinalPermit published the revoke and output
      * handling completed. Its bounded copy cost is included in this ISR time. */
     if ((previous_permit != 0U) && (command_bench_ready == 0U))
         CaptureReadyLoss(previous_permit, epoch_before, command_bench_ready,
                          now_cycles, now_ms, &snapshot,
                          ready_current, ready_lockout, ready_fault);
-#endif
-
-#if AXIS_COMMAND_BENCH_ENABLE
     previous_fast_body_entry = started;
     previous_fast_body_valid = 1U;
 #endif

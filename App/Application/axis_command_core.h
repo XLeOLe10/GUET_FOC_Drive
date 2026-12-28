@@ -9,10 +9,12 @@ enum {
     AXIS_CMD_STALE_EPOCH, AXIS_CMD_BAD_SEQUENCE, AXIS_CMD_STOP_PENDING,
     AXIS_CMD_FAULT, AXIS_CMD_NOT_RUNNING, AXIS_CMD_ALREADY_RUNNING,
     AXIS_CMD_NOT_READY, AXIS_CMD_EXHAUSTED, AXIS_CMD_APPLIED,
-    AXIS_CMD_STOPPED, AXIS_CMD_INVALID_CONTEXT
+    AXIS_CMD_STOPPED, AXIS_CMD_INVALID_CONTEXT, AXIS_CMD_CALIBRATED
 };
 enum { AXIS_CMD_START = 1U, AXIS_CMD_UPDATE = 2U,
-       AXIS_CMD_SPEED_MODE = 1U };
+       /* Local publisher only. Outside the byte-sized CAN opcode space. */
+       AXIS_CMD_CALIBRATE_ELECTRICAL = 0x100U };
+enum { AXIS_CMD_SPEED_MODE = 1U, AXIS_CMD_CALIBRATION_MODE = 2U };
 
 typedef struct {
     uint32_t command_seq;
@@ -24,6 +26,14 @@ typedef struct {
     uint32_t received_tick_ms;
     uint32_t expires_tick_ms;
 } AxisCommandFrame;
+
+/* Axis supplies these Boolean prerequisites to the command consumer.
+ * Idle gates new operations only. A live operation uses its own flag. */
+typedef struct {
+    uint8_t idle;
+    uint8_t speed;
+    uint8_t calibration;
+} AxisCommandReadiness;
 
 typedef struct {
     uint32_t confirmed;

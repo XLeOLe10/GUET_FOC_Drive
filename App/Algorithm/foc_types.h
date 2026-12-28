@@ -3,6 +3,7 @@
 
 #include <stdint.h>
 #include "foc_pi.h"
+#include "drive_diagnostics.h"
 
 typedef enum {
     FOC_CONTROL_CURRENT_LOOP,
@@ -42,12 +43,14 @@ typedef struct {
     uint8_t valid;
 } FOC_Identify;
 
+#if DRIVE_DIAGNOSTICS_ENABLE
 typedef struct {
     float speed_target_rpm, iq_limit_a;
     FOC_ControlState mode_request;
     int8_t speed_step;
     uint8_t run_request, aligning;
 } FOC_Debug;
+#endif
 
 /* Single writer after init: TIM1. Debug fields never grant permission. */
 typedef struct {
@@ -59,7 +62,9 @@ typedef struct {
     volatile FOC_Controllers control;
     FOC_PhaseDuty output;
     FOC_Identify identify;
+#if DRIVE_DIAGNOSTICS_ENABLE
     volatile FOC_Debug debug;
+#endif
 } FOC_Handle;
 
 #endif

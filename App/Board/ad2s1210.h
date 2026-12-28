@@ -3,6 +3,7 @@
 
 #include <stdint.h>
 #include "board_config.h"
+#include "drive_diagnostics.h"
 
 /* appTask owns acquisition. TIM1 consumes this complete frame.
    Timestamps refer to the SAMPLE falling edge. valid describes a position
@@ -19,7 +20,7 @@ typedef struct
     uint32_t fault;
 } AD2S1210_FeedbackSnapshot;
 
-#if AXIS_COMMAND_BENCH_ENABLE
+#if AXIS_COMMAND_BENCH_ENABLE && DRIVE_DIAGNOSTICS_ENABLE
 enum {
     AD2S_AGE_IDLE = 0,
     AD2S_AGE_PENDING,

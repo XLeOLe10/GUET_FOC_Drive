@@ -37,7 +37,9 @@ const FOC_PhaseDuty *OpenFOC_Init(void)
     foc.runtime.theta_e = 0.0f;
     foc.runtime.open_loop_theta_e = 0.0f;
     foc.runtime.mode = FOC_CONTROL_CURRENT_LOOP;
+#if DRIVE_DIAGNOSTICS_ENABLE
     OpenFOC_MirrorControl(0U, 0U);
+#endif
     OpenFOC_ApplyCommand(NULL);
     OpenFOC_ResetMotion();
     FOC_ResetPolePairEstimator(&foc);
@@ -62,6 +64,7 @@ const FOC_PhaseDuty *OpenFOC_Stop(void)
     return OpenFOC_NeutralDuty();
 }
 
+#if DRIVE_DIAGNOSTICS_ENABLE
 void OpenFOC_MirrorControl(uint8_t running, uint8_t aligning)
 {
     foc.debug.run_request = running;
@@ -69,6 +72,7 @@ void OpenFOC_MirrorControl(uint8_t running, uint8_t aligning)
     foc.debug.speed_step = 0;
 }
 
+#endif
 void OpenFOC_ApplyCommand(const FOC_Command *command)
 {
     if (command == NULL)
@@ -81,10 +85,12 @@ void OpenFOC_ApplyCommand(const FOC_Command *command)
         foc.command = *command;
         foc.runtime.mode = FOC_CONTROL_SPEED_CURRENT_LOOP;
     }
+#if DRIVE_DIAGNOSTICS_ENABLE
     foc.debug.mode_request = FOC_CONTROL_SPEED_CURRENT_LOOP;
     foc.debug.speed_target_rpm = foc.command.speed_rpm;
     foc.debug.iq_limit_a = foc.command.iq_limit_a;
     foc.debug.speed_step = 0;
+#endif
 }
 
 void OpenFOC_SetRotorFeedback(float angle_rad, float rpm, uint8_t valid)
@@ -115,9 +121,17 @@ void OpenFOC_StepAlignment(void)
     foc.identify.electrical_rpm = 0.0f;
 }
 
-void OpenFOC_FinishAlignment(void)
+uint8_t OpenFOC_FinishAlignment(void)
 {
-    FOC_FinishAlignment(&foc);
+    return FOC_FinishAlignment(&foc);
+}
+
+void OpenFOC_BeginSpeedLoop(void)
+{
+    /* The current loop may already have executed between START and the
+     * first slow tick. Keep its integrators continuous. */
+    FOC_ResetSpeedPI(&foc);
+    foc.runtime.ramped_speed_ref_rpm = foc.feedback.speed_rpm;
 }
 
 void OpenFOC_Ramp_1ms(void)
