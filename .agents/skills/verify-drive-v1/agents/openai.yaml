@@ -1,0 +1,4 @@
+interface:
+  display_name: "Drive_V1 固件验收"
+  short_description: "核对已提交的 ADC、Axis 和 CAN 改动，生成中文主机验收摘要"
+  default_prompt: "请用 $verify-drive-v1 验收当前提交，简要说明通过项、未验证项及证据位置。"
