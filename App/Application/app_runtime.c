@@ -720,11 +720,7 @@ void AppRuntime_FastISR(void)
 #if AXIS_COMMAND_BENCH_ENABLE
     /* ADC EARLY READ BEGIN: tested from this production block on the host. */
     /* Only this ISR iteration owns these codes. A miss is never retried later. */
-    sample_ok = CurrentSense_HasNewSample();
-    if (sample_ok != 0U)
-    {
-        CurrentSense_GetRaw(&raw.u, &raw.v, &raw.w, &raw.bus);
-    }
+    sample_ok = CurrentSense_TryReadRaw(&raw);
     /* ADC EARLY READ END */
 #endif
     AD2S1210_GetSnapshot(&snapshot);
@@ -781,11 +777,7 @@ void AppRuntime_FastISR(void)
 
     /* ADC RAW PROCESS BEGIN: tested from this production block on the host. */
 #if !AXIS_COMMAND_BENCH_ENABLE
-    sample_ok = CurrentSense_HasNewSample();
-    if (sample_ok != 0U)
-    {
-        CurrentSense_GetRaw(&raw.u, &raw.v, &raw.w, &raw.bus);
-    }
+    sample_ok = CurrentSense_TryReadRaw(&raw);
 #endif
     /* Consume exactly one fresh frame. A calibration frame still counts
      * for ADC timing, but cannot enter the current PI. */

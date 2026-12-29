@@ -3,6 +3,7 @@
 
 #include <stdint.h>
 #include "board_config.h"
+#include "current_raw.h"
 #include "drive_diagnostics.h"
 
 #if AXIS_COMMAND_BENCH_ENABLE && DRIVE_DIAGNOSTICS_ENABLE
@@ -54,7 +55,15 @@ void CurrentSense_CaptureFault(uint32_t body_entry_cycles,
  * disables outputs synchronously through BoardSafety_Fatal. */
 void CurrentSense_Init(void);
 void CurrentSense_Start(void);
-uint8_t CurrentSense_HasNewSample(void);
-void CurrentSense_GetRaw(uint16_t *iu, uint16_t *iv, uint16_t *iw, uint16_t *vbus);
+
+/* Runtime only, once per TIM1 tick at the target's ADC read point.
+ * raw must point to writable, ISR-local storage. No pointer is retained.
+ * Check ADC1/2/3 JEOS in order. On a miss return 0, leaving flags and raw
+ * untouched. Do not retry or use old data. On success clear JEOS/JEOC,
+ * read JDRs in U/W/V/bus order and return 1. Codes are 0..4095, valid
+ * only this tick. This does not establish simultaneous sampling.
+ * No lock or wait. Bench diagnostics may read DWT/TIM1 and update the
+ * ISR-owned check history. No calibration, output or fault decisions. */
+uint8_t CurrentSense_TryReadRaw(CurrentRaw *raw);
 
 #endif /* __CURRENT_SENSE_H */

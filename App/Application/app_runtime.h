@@ -113,8 +113,12 @@ uint32_t AppRuntime_GetBootIdentity(uint32_t words[4]);
  * ResolverStep publishes SPI feedback. AxisStep updates approval with IRQs
  * masked, prepares PWM after calibration, submits or queues telemetry and
  * counts drops. CanStep polls one Bench transaction step, never drives PWM.
- * FastISR owns live control and CCR submission, reads ADC and the resolver
- * snapshot, and rechecks permission under PRIMASK. Veto removes enable.
+ * FastISR (TIM1 update only, no arguments or return) owns live control and
+ * CCR submission. Request one ADC read from Board before the resolver copy
+ * in Bench, after the slow-loop slot otherwise. Only use successful 12-bit
+ * codes in this tick. A miss skips calibration and invalidates current.
+ * Keep the active-command/output fault path and recheck permission under
+ * PRIMASK. Veto removes enable.
  * Pass device health to Axis for admission. If Axis requests completion,
  * recheck feedback age, turn outputs off, then retire the operation with
  * the result supplied by Axis. No automatic restart. */

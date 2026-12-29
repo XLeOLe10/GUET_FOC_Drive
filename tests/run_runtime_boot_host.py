@@ -395,80 +395,29 @@ int main(void)
 """
 
 
-ADC_PHASE_HARNESS = r"""
+ADC_REGISTERS = r"""
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include "current_sense.h"
 
-/* No JDR member: the extracted flag/diagnostic block cannot read sample data. */
-typedef struct { volatile uint32_t ISR; } HostAdc;
+/* Both fixtures, single-threaded host only. The driver gets handles for ADC
+ * ids 1..3 and clears JEOS|JEOC in fake registers. Log every access and W1C.
+ * After each attempt CheckReadOnce verifies success, or CheckMiss verifies
+ * the first missing id (1..3) and untouched caller codes. No hardware.
+ * Checks return nothing and abort the test on invalid input or mismatch. */
+typedef struct { volatile uint32_t ISR, JDR1, JDR2; } HostAdc;
 typedef struct { HostAdc *Instance; } HostAdcHandle;
 typedef struct { volatile uint32_t CYCCNT; } HostDwt;
 typedef struct { volatile uint32_t CR1, CNT, SR; } HostTim;
 #define ADC_FLAG_JEOC (1U << 5)
 #define ADC_FLAG_JEOS (1U << 6)
 #define TIM_CR1_DIR (1U << 4)
-static HostAdc adc[3];
-static HostAdcHandle handles[3];
-#ifndef TEST_ADC_TRACE
-/* Default Bench has no timer/trace stubs. Exercise every JEOS combination.
- * Failed checks keep all flags. Success clears JEOS/JEOC on all three ADCs. */
-#if DRIVE_DIAGNOSTICS_ENABLE
-#error "Diagnostic traces must be opt-in"
-#endif
-#define hadc1 handles[0]
-#define hadc2 handles[1]
-#define hadc3 handles[2]
-#define __HAL_ADC_GET_FLAG(h, f) ((h)->Instance->ISR & (f))
-#define __HAL_ADC_CLEAR_FLAG(h, f) ((h)->Instance->ISR &= ~(f))
-#include "current_adc_phase_under_test.h"
-int main(void)
-{
-    unsigned mask, i;
-    uint32_t flags[3];
-    for (mask = 0U; mask < 8U; mask++) {
-        for (i = 0U; i < 3U; i++) {
-            handles[i].Instance = &adc[i];
-            flags[i] = ADC_FLAG_JEOC | 1U | ((mask & (1U << i)) ? ADC_FLAG_JEOS : 0U);
-            adc[i].ISR = flags[i];
-        }
-        if (CurrentSense_HasNewSample() != (mask == 7U)) return 1;
-        for (i = 0U; i < 3U; i++)
-            if (adc[i].ISR != (mask == 7U ? 1U : flags[i])) return 2;
-    }
-    puts("PASS: default Bench ADC checks all 8 JEOS combinations without tracing");
-    return 0;
-}
-#else
-static HostDwt dwt;
-static HostTim timer;
+static HostAdc adc[3] = {{0U, 111U, 0U}, {0U, 222U, 0U}, {0U, 333U, 444U}};
+static HostAdcHandle handles[3] = {{&adc[0]}, {&adc[1]}, {&adc[2]}};
 static unsigned assertions, events[32], event_count, clear_count;
-static unsigned dwt_reads, tim_reads, barriers;
-static uint32_t dir_flip;
-static CurrentSenseFaultTrace at_barrier;
 #define CHECK(x) do { assertions++; if (!(x)) { \
  fprintf(stderr, "FAIL line %d: %s\n", __LINE__, #x); exit(1); } } while (0)
-static HostAdcHandle *HostHandle(unsigned id);
-static void HostClear(HostAdcHandle *handle, uint32_t flags);
-static HostDwt *HostDwtRead(void) { dwt_reads++; return &dwt; }
-static HostTim *HostTimRead(void)
-{
-    tim_reads++;
-    if (tim_reads == 3U) timer.CR1 ^= dir_flip;
-    return &timer;
-}
-static void HostDmb(void);
-#define hadc1 (*HostHandle(1U))
-#define hadc2 (*HostHandle(2U))
-#define hadc3 (*HostHandle(3U))
-#define DWT HostDwtRead()
-#define TIM1 HostTimRead()
-#define __HAL_ADC_CLEAR_FLAG(h, f) HostClear((h), (f))
-#define __DMB() HostDmb()
-
-#include "current_adc_phase_under_test.h"
-
 static HostAdcHandle *HostHandle(unsigned id)
 {
     CHECK(id >= 1U && id <= 3U && event_count < 32U);
@@ -484,6 +433,88 @@ static void HostClear(HostAdcHandle *handle, uint32_t flags)
     handle->Instance->ISR &= ~flags; /* Model W1C, including unrelated-bit preservation. */
     clear_count++;
 }
+#define hadc1 (*HostHandle(1U))
+#define hadc2 (*HostHandle(2U))
+#define hadc3 (*HostHandle(3U))
+#define __HAL_ADC_GET_FLAG(h, f) ((h)->Instance->ISR & (f))
+#define __HAL_ADC_CLEAR_FLAG(h, f) HostClear((h), (f))
+static void CheckReadOnce(void)
+{
+    /* JEOS 1/2/3, clear 1/2/3, then JDR U/W/V/bus. */
+    static const unsigned order[] = {1U, 2U, 3U, 1U, 101U, 2U, 102U, 3U, 103U, 1U, 3U, 2U, 3U};
+    CHECK(clear_count == 3U && event_count == sizeof order / sizeof order[0]);
+    CHECK(memcmp(events, order, sizeof order) == 0);
+}
+static void CheckMiss(const CurrentRaw *raw, unsigned missing)
+{
+    unsigned i;
+    CHECK(event_count == missing && clear_count == 0U);
+    for (i = 0U; i < missing; i++) CHECK(events[i] == i + 1U);
+    CHECK(raw->u == 0xEEEEU && raw->v == 0xEEEEU && raw->w == 0xEEEEU && raw->bus == 0xEEEEU);
+}
+"""
+
+
+ADC_PHASE_HARNESS = ADC_REGISTERS + r"""
+/* Phase tests only, once after loading the fake registers. Expected first
+ * miss 1..3 or 0 for success. Check the local result and event log above. */
+static void CheckRead(unsigned missing)
+{
+    CurrentRaw raw = {0xEEEEU, 0xEEEEU, 0xEEEEU, 0xEEEEU};
+    CHECK(CurrentSense_TryReadRaw(&raw) == (missing == 0U));
+    if (missing != 0U) {
+        CheckMiss(&raw, missing);
+    } else {
+        CheckReadOnce();
+        CHECK(raw.u == 111U && raw.v == 222U && raw.w == 333U && raw.bus == 444U);
+    }
+}
+#ifndef TEST_ADC_TRACE
+/* Default Bench has no timer/trace stubs. Exercise every JEOS combination.
+ * Failed checks keep all flags. Success clears JEOS/JEOC on all three ADCs. */
+#if DRIVE_DIAGNOSTICS_ENABLE
+#error "Diagnostic traces must be opt-in"
+#endif
+#include "current_adc_phase_under_test.h"
+int main(void)
+{
+    unsigned mask, i;
+    uint32_t flags[3];
+    for (mask = 0U; mask < 8U; mask++) {
+        unsigned missing = 0U;
+        event_count = clear_count = 0U;
+        for (i = 0U; i < 3U; i++) {
+            flags[i] = ADC_FLAG_JEOC | 1U | ((mask & (1U << i)) ? ADC_FLAG_JEOS : 0U);
+            adc[i].ISR = flags[i];
+            if (!missing && !(flags[i] & ADC_FLAG_JEOS)) missing = i + 1U;
+        }
+        CheckRead(missing);
+        for (i = 0U; i < 3U; i++)
+            CHECK(adc[i].ISR == (mask == 7U ? 1U : flags[i]));
+    }
+    puts("PASS: default Bench ADC checks all 8 JEOS combinations without tracing");
+    return 0;
+}
+#else
+static HostDwt dwt;
+static HostTim timer;
+static unsigned dwt_reads, tim_reads, barriers;
+static uint32_t dir_flip;
+static CurrentSenseFaultTrace at_barrier;
+static HostDwt *HostDwtRead(void) { dwt_reads++; return &dwt; }
+static HostTim *HostTimRead(void)
+{
+    tim_reads++;
+    if (tim_reads == 3U) timer.CR1 ^= dir_flip;
+    return &timer;
+}
+static void HostDmb(void);
+#define DWT HostDwtRead()
+#define TIM1 HostTimRead()
+#define __DMB() HostDmb()
+
+#include "current_adc_phase_under_test.h"
+
 static void HostDmb(void)
 {
     CHECK(current_sense_fault_trace.captured == 0U);
@@ -505,7 +536,6 @@ static void Reset(void)
     previous_success_check_cycles = previous_success_check_valid = 0U;
     for (i = 0U; i < 3U; i++) {
         adc[i].ISR = ADC_FLAG_JEOS | ADC_FLAG_JEOC | (1U << (10U + i));
-        handles[i].Instance = &adc[i];
     }
     dwt.CYCCNT = 100U;
     timer.CR1 = 0x20U; timer.CNT = 0x12345U; timer.SR = 0x99U;
@@ -528,13 +558,10 @@ static void CheckPublished(void)
 }
 static void CheckReady(void)
 {
-    static const unsigned order[] = {1U, 2U, 3U, 1U, 101U, 2U, 102U, 3U, 103U};
     unsigned i;
     ClearObservations();
-    CHECK(CurrentSense_HasNewSample() == 1U);
-    CHECK(event_count == sizeof order / sizeof order[0]);
-    for (i = 0U; i < event_count; i++) CHECK(events[i] == order[i]);
-    CHECK(clear_count == 3U && dwt_reads == 1U && tim_reads == 0U);
+    CheckRead(0U);
+    CHECK(dwt_reads == 1U && tim_reads == 0U);
     for (i = 0U; i < 3U; i++) CHECK(adc[i].ISR == (1U << (10U + i)));
     CHECK(missing_check.first_missing_adc == 0U);
 }
@@ -549,9 +576,7 @@ int main(void)
     for (missing = 1U; missing <= 3U; missing++) {
         Reset(); adc[missing - 1U].ISR &= ~ADC_FLAG_JEOS;
         for (i = 0U; i < 3U; i++) original[i] = adc[i].ISR;
-        CHECK(CurrentSense_HasNewSample() == 0U);
-        CHECK(event_count == missing && clear_count == 0U);
-        for (i = 0U; i < missing; i++) CHECK(events[i] == i + 1U);
+        CheckRead(missing);
         for (i = 0U; i < 3U; i++) CHECK(adc[i].ISR == original[i]);
         CHECK(dwt_reads == 1U && tim_reads == 4U);
         CheckUncaptured(); /* Scratch observation is not the public frozen fault. */
@@ -570,7 +595,7 @@ int main(void)
         CHECK(current_sense_fault_trace.command_seq == 55U);
         frozen = current_sense_fault_trace;
         ClearObservations(); adc[0].ISR &= ~ADC_FLAG_JEOS; dwt.CYCCNT = 500U;
-        CHECK(CurrentSense_HasNewSample() == 0U);
+        CheckRead(1U);
         CurrentSense_CaptureFault(400U, 90U, 333U, 1U, 66U);
         observed = current_sense_fault_trace;
         CHECK(memcmp(&frozen, &observed, sizeof frozen) == 0 && barriers == 1U);
@@ -578,14 +603,14 @@ int main(void)
     Reset(); CheckReady();
     CurrentSense_CaptureFault(90U, 80U, 7U, 1U, 77U); CheckUncaptured();
     Reset(); adc[0].ISR &= ~ADC_FLAG_JEOS;
-    CHECK(CurrentSense_HasNewSample() == 0U);
+    CheckRead(1U);
     adc[0].ISR |= ADC_FLAG_JEOS; dwt.CYCCNT = 150U;
     CheckReady(); /* A good check removes the earlier scratch miss. */
     CurrentSense_CaptureFault(140U, 90U, 7U, 1U, 77U); CheckUncaptured();
 
     Reset(); dwt.CYCCNT = UINT32_MAX - 15U; CheckReady();
     ClearObservations(); dwt.CYCCNT = 32U; /* DWT wrap across one successful check. */
-    CHECK(CurrentSense_HasNewSample() == 0U);
+    CheckRead(1U);
     CurrentSense_CaptureFault(8U, UINT32_MAX - 31U, 25U, 1U, 77U);
     CheckPublished();
     CHECK(current_sense_fault_trace.check_interval_cycles == 48U);
@@ -595,10 +620,10 @@ int main(void)
     CHECK(current_sense_fault_trace.previous_body_cycles == 25U);
 
     Reset(); adc[0].ISR &= ~ADC_FLAG_JEOS;
-    CHECK(CurrentSense_HasNewSample() == 0U);
+    CheckRead(1U);
     adc[0].ISR |= ADC_FLAG_JEOS; adc[1].ISR &= ~ADC_FLAG_JEOS;
     ClearObservations(); dwt.CYCCNT = 190U;
-    CHECK(CurrentSense_HasNewSample() == 0U);
+    CheckRead(2U);
     CurrentSense_CaptureFault(180U, 90U, 14U, 1U, 78U);
     CheckPublished(); /* Freeze the latest actual first-missing decision. */
     CHECK(current_sense_fault_trace.first_missing_adc == 2U);
@@ -614,7 +639,7 @@ int main(void)
         if (mode == 4U) dir_flip = 0x20U; /* An unrelated CR1 change is not DIR uncertainty. */
         if (mode == 1U || mode == 2U) expected_phase |= (1U << 16);
         if (mode == 2U || mode == 3U) expected_phase |= (1U << 31);
-        CHECK(CurrentSense_HasNewSample() == 0U);
+        CheckRead(1U);
         CurrentSense_CaptureFault(90U, 80U, 7U, 1U, 77U); CheckPublished();
         CHECK(current_sense_fault_trace.tim_phase == expected_phase);
         CHECK(current_sense_fault_trace.tim_sr == timer.SR && tim_reads == 4U);
@@ -1082,59 +1107,25 @@ int main(void)
 """
 
 
-ADC_EARLY_HARNESS = r"""
-#include <stdio.h>
-#include <stdlib.h>
+ADC_EARLY_HARNESS = ADC_REGISTERS + r"""
 #include "current_feedback.h"
-#include "current_sense.h"
 #include "Xmath.h"
 #include "motor_config.h"
 
-/* Only hardware ready/timing is a stub. Actual GetRaw reads these JDRs;
- * actual feedback processing calls the real math library through observers. */
-typedef struct { volatile uint32_t JDR1, JDR2; } HostAdcRaw;
-typedef struct { HostAdcRaw *Instance; } HostRawHandle;
-static HostAdcRaw raw_adc[3];
-static HostRawHandle raw_handles[3];
-static unsigned assertions, checks, reads, raw_accesses, raw_order[8], phase;
-static unsigned clarke_calls, sin_calls, park_calls;
-static uint8_t hardware_ready;
+/* Real production read in both TIM1 slots. The separate phase fixture
+ * verifies diagnostic timing, so these timer registers can stay fixed. */
+#if AXIS_COMMAND_BENCH_ENABLE && DRIVE_DIAGNOSTICS_ENABLE
+static HostDwt dwt;
+static HostTim timer;
+#define DWT (&dwt)
+#define TIM1 (&timer)
+#define __DMB() ((void)0)
+#endif
+#include "current_adc_phase_under_test.h"
+
+static unsigned phase, clarke_calls, sin_calls, park_calls;
 static float observed_angle, observed_alpha, observed_beta, observed_sine, observed_cosine;
-#define CHECK(x) do { assertions++; if (!(x)) { \
- fprintf(stderr, "FAIL line %d: %s\n", __LINE__, #x); exit(1); } } while (0)
 static int Near(float a, float b) { return Value_fabsf(a - b) < 0.0001f; }
-static HostRawHandle *RawHandle(unsigned adc)
-{
-    CHECK(raw_accesses < 8U);
-    raw_order[raw_accesses++] = adc;
-    return &raw_handles[adc - 1U];
-}
-#define hadc1 (*RawHandle(1U))
-#define hadc2 (*RawHandle(2U))
-#define hadc3 (*RawHandle(3U))
-#define CurrentSense_GetRaw DriverGetRaw
-#include "current_raw_read_under_test.h"
-#undef CurrentSense_GetRaw
-uint8_t CurrentSense_HasNewSample(void)
-{
-    checks++;
-#if AXIS_COMMAND_BENCH_ENABLE
-    CHECK(phase == 1U);
-#else
-    CHECK(phase == 3U);
-#endif
-    return hardware_ready;
-}
-void CurrentSense_GetRaw(uint16_t *u, uint16_t *v, uint16_t *w, uint16_t *bus)
-{
-    reads++;
-#if AXIS_COMMAND_BENCH_ENABLE
-    CHECK(phase == 1U);
-#else
-    CHECK(phase == 3U);
-#endif
-    DriverGetRaw(u, v, w, bus);
-}
 static void ObserveClarke(float *alpha, float *beta, float ia, float ib)
 {
     CHECK(phase == 3U); clarke_calls++;
@@ -1164,10 +1155,16 @@ static void ObservePark(float *id, float *iq, float alpha, float beta, float sin
 #undef fast_sin_cos
 #undef park
 
-static void SetHardware(const uint16_t values[4])
+/* Host feedback tests only, one simulated ISR at a time, no hardware.
+ * Iteration calls SetHardware with borrowed U/V/W/bus codes and readiness
+ * (0/1) for each slot. Use the two supplied angles in radians, update the
+ * fixture registers, log and control state. Return this tick's read success
+ * (0/1), abort on an unexpected access. SetHardware returns nothing. */
+static void SetHardware(const uint16_t values[4], uint8_t ready)
 {
-    raw_adc[0].JDR1 = values[0]; raw_adc[1].JDR1 = values[1];
-    raw_adc[2].JDR1 = values[2]; raw_adc[2].JDR2 = values[3];
+    adc[0].JDR1 = values[0]; adc[1].JDR1 = values[1];
+    adc[2].JDR1 = values[2]; adc[2].JDR2 = values[3];
+    adc[0].ISR = adc[1].ISR = adc[2].ISR = ADC_FLAG_JEOC | (ready ? ADC_FLAG_JEOS : 0U);
 }
 static uint8_t Iteration(uint8_t early_ready, uint8_t late_ready,
                          const uint16_t first[4], const uint16_t later[4],
@@ -1176,22 +1173,20 @@ static uint8_t Iteration(uint8_t early_ready, uint8_t late_ready,
     CurrentRaw raw = {0xEEEEU, 0xEEEEU, 0xEEEEU, 0xEEEEU};
     uint8_t sample_ok;
     foc.runtime.theta_e = early_angle;
-    checks = reads = raw_accesses = 0U;
-    SetHardware(first); hardware_ready = early_ready; phase = 1U;
+    event_count = clear_count = 0U;
+    SetHardware(first, early_ready); phase = 1U;
 #if AXIS_COMMAND_BENCH_ENABLE
 #include "runtime_adc_early_under_test.h"
+    CHECK(event_count != 0U);
 #endif
     /* Simulate intervening rotor/command work and another hardware conversion.
      * These are external changes, not a substitute for the feedback algorithm. */
-    SetHardware(later); hardware_ready = late_ready; foc.runtime.theta_e = late_angle;
+    SetHardware(later, late_ready); foc.runtime.theta_e = late_angle;
     phase = 3U;
 #include "runtime_adc_process_under_test.h"
+    if (sample_ok) CheckReadOnce();
+    else CheckMiss(&raw, 1U);
     return sample_ok;
-}
-static void CheckReadOnce(void)
-{
-    CHECK(checks == 1U && reads == 1U && raw_accesses == 4U);
-    CHECK(raw_order[0] == 1U && raw_order[1] == 3U && raw_order[2] == 2U && raw_order[3] == 3U);
 }
 static void CheckMissingDoesNotAdvance(void)
 {
@@ -1212,7 +1207,6 @@ static void CheckMissingDoesNotAdvance(void)
     CHECK(Iteration(1U, 0U, first, later, 0.0f, 0.8f) == 0U);
 #endif
     CHECK(foc.feedback.current_valid == 0U);
-    CHECK(checks == 1U && reads == 0U && raw_accesses == 0U);
     CHECK(calibration.settle_count == saved_settle && calibration.cal_count == saved_cal);
 #if DRIVE_DIAGNOSTICS_ENABLE
     CHECK(sample_sequence == saved_sequence);
@@ -1233,7 +1227,6 @@ static void Calibrate(void)
     CHECK(SETTLE_SAMPLES == 2000U && CAL_SAMPLES == 4096U);
     for (i = 1U; i <= 2000U; i++) {
         CHECK(Iteration(1U, 1U, baseline, later, 0.1f, 0.9f) == 1U);
-        CheckReadOnce();
         CHECK(calibration.settle_count == i && calibration.cal_count == 0U);
 #if DRIVE_DIAGNOSTICS_ENABLE
         CHECK(sample_sequence == i);
@@ -1243,7 +1236,6 @@ static void Calibrate(void)
     }
     for (i = 1U; i <= 4096U; i++) {
         CHECK(Iteration(1U, 1U, baseline, later, 0.1f, 0.9f) == 1U);
-        CheckReadOnce();
         CHECK(calibration.settle_count == 2000U && calibration.cal_count == i);
 #if DRIVE_DIAGNOSTICS_ENABLE
         CHECK(sample_sequence == 2000U + i);
@@ -1261,8 +1253,6 @@ int main(void)
 {
     static const uint16_t sample[4] = {1100U, 2010U, 2980U, 800U};
     static const uint16_t changed[4] = {4000U, 3990U, 3980U, 2000U};
-    unsigned i;
-    for (i = 0U; i < 3U; i++) raw_handles[i].Instance = &raw_adc[i];
     CurrentFeedback_Init();
     CHECK(CurrentFeedback_IsReady() == 0U);
 #if DRIVE_DIAGNOSTICS_ENABLE
@@ -1275,7 +1265,6 @@ int main(void)
 #else
     CHECK(Iteration(1U, 1U, changed, sample, 0.25f, Value_PI / 2.0f) == 1U);
 #endif
-    CheckReadOnce();
     CHECK(CurrentFeedback_IsReady() == 1U);
 #if DRIVE_DIAGNOSTICS_ENABLE
     CHECK(sample_sequence == 6097U);
@@ -1297,7 +1286,7 @@ int main(void)
     CHECK(Near(foc.feedback.id_a, foc.feedback.beta_a) && Near(foc.feedback.iq_a, -foc.feedback.alpha_a));
     CheckMissingDoesNotAdvance();
     CHECK(Iteration(1U, 1U, sample, sample, Value_PI / 2.0f, 0.0f) == 1U);
-    CheckReadOnce(); CHECK(observed_angle == 0.0f && park_calls == 2U);
+    CHECK(observed_angle == 0.0f && park_calls == 2U);
     CHECK(Near(foc.feedback.id_a, foc.feedback.alpha_a) && Near(foc.feedback.iq_a, foc.feedback.beta_a));
 #if DRIVE_DIAGNOSTICS_ENABLE
     sample_sequence = UINT32_MAX;
@@ -1317,9 +1306,9 @@ int main(void)
     CHECK(observed_angle > 0.0f && observed_angle < 0.01f);
     CheckMissingDoesNotAdvance();
 #if AXIS_COMMAND_BENCH_ENABLE
-    printf("PASS: %u Bench early-ADC processing assertions (actual runtime/feedback/GetRaw and math)\n", assertions);
+    printf("PASS: %u Bench early-ADC processing assertions (actual runtime/feedback/TryReadRaw and math)\n", assertions);
 #else
-    printf("PASS: %u normal late-ADC processing assertions (actual runtime/feedback/GetRaw and math)\n", assertions);
+    printf("PASS: %u normal late-ADC processing assertions (actual runtime/feedback/TryReadRaw and math)\n", assertions);
 #endif
     return 0;
 }
@@ -1655,7 +1644,9 @@ int main(void)
 """
 
 
-def check_early_adc_order(source, early_block, process_block):
+def check_early_adc_order(source):
+    """Runner only, after the ADC fixtures. Inspect Runtime source text without
+    mutation or hardware access. Return the pass summary or raise on drift."""
     fast = source.split("void AppRuntime_FastISR(void)", 1)[1]
     order = [fast.index(text) for text in (
         "BoardSafety_PowerOutputsAreDisabled()", "BoardSafety_DisableOutputs();",
@@ -1683,11 +1674,9 @@ def check_early_adc_order(source, early_block, process_block):
         "AxisMachine_CompleteOperation(", "AxisCommandPort_CloseActive(result);",
         "CommitDuty(AxisMachine_EndCycle(")]
     assert order == sorted(order)
-    assert fast.count("CurrentSense_HasNewSample()") == fast.count("CurrentSense_GetRaw(") == 2
-    for block in (early_block, process_block):
-        assert re.search(r"sample_ok = CurrentSense_HasNewSample\(\);\s*if \(sample_ok != 0U\)\s*\{\s*CurrentSense_GetRaw\(", block)
-    assert "#if !AXIS_COMMAND_BENCH_ENABLE" in process_block
-    assert "OpenFOC_SetPhaseCurrent(sample_ok ? CurrentFeedback_Process(&raw) : NULL);" in process_block
+    # Both extracted blocks run against the driver. Exclude additional reads
+    # elsewhere in the ISR, outside the code exercised by the two fixtures.
+    assert fast.count("CurrentSense_TryReadRaw(") == 2
     return "PASS: source order for Bench early ADC, Axis slow/fast, final permit, output, status and late reset. Axis owns operation policy. Physical sampling time not covered.\n"
 
 def main():
@@ -1903,12 +1892,8 @@ def main():
     assert source.count(process_begin) == source.count(process_end) == 1
     early_block = source.split(early_begin, 1)[1].split(early_end, 1)[0]
     process_block = source.split(process_begin, 1)[1].split(process_end, 1)[0]
-    raw_begin = "void CurrentSense_GetRaw("
-    assert adc_source.count(raw_begin) == 1
-    raw_block = raw_begin + adc_source.split(raw_begin, 1)[1].split("\n}", 1)[0] + "\n}\n"
     for name, content in (("runtime_adc_early_under_test.h", early_block),
-                          ("runtime_adc_process_under_test.h", process_block),
-                          ("current_raw_read_under_test.h", raw_block)):
+                          ("runtime_adc_process_under_test.h", process_block)):
         (out / name).write_text(content, encoding="utf-8", newline="\n")
         log += [name + " production SHA256: " + hashlib.sha256(content.encode()).hexdigest() + "\n"]
     # Hardware-facing headers in the fixture still need a stub main.h.
@@ -1938,7 +1923,7 @@ def main():
             if proc.returncode:
                 raise RuntimeError(proc.stdout)
             print(proc.stdout.strip())
-    early_evidence = check_early_adc_order(source, early_block, process_block)
+    early_evidence = check_early_adc_order(source)
     log += [early_evidence]
     (out/"runtime-host.txt").write_text("".join(log), encoding="utf-8", newline="\n")
     print(early_evidence.strip())

@@ -57,7 +57,7 @@ FreeRTOS 系统调用门槛为 5。TIM1 和 TIM7 不调用 RTOS API；TIM1 不�
 
 ADC1/2/3 注入组均由 TIM1 TRGO2 上升沿启动。U/V/W 在各 ADC 的首个 rank 采集，母线电压在 ADC3 的第二个 rank 随后采集；这不是 U/V/母线同时采集、W 随后的旧方案。实际跨 ADC 采样偏差仍需验证。
 
-三路 ADC 都为 12bit、异步时钟 `per_ck=64MHz` 除以 4，即 16MHz；注入采样时间 64.5 cycles。PC3_C 使用独立模拟通路，源码将 PC3 模拟开关保持 OPEN。三个 ADC 的 JEOS 都就绪时才由 `CurrentSense_GetRaw()` 取得四个值；未就绪立即返回并由调用方记录缺帧，不在 TIM1 内自旋等待。
+三路 ADC 都为 12bit、异步时钟 `per_ck=64MHz` 除以 4，即 16MHz；注入采样时间 64.5 cycles。PC3_C 使用独立模拟通路，源码将 PC3 模拟开关保持 OPEN。三个 ADC 的 JEOS 都就绪时才由 `CurrentSense_TryReadRaw()` 清标志并取得四个值；未就绪立即返回并由调用方记录缺帧，不在 TIM1 内自旋等待。
 
 `CurrentMonitor_Run_20kHz()` 先等待 2000 帧，再累积 4096 帧求电流零偏；`monitor_ready=1` 表示这项流程完成。当前控制用 U 相电流由 `-(V+W)` 重构，PA0 的实测 U 相值保留为诊断量。以上是代码现状，不能代替传感器量程、比例、极性和噪声的实板校验。
 

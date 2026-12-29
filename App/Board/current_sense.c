@@ -117,7 +117,7 @@ void CurrentSense_CaptureFault(uint32_t body_entry_cycles,
 }
 #endif
 
-uint8_t CurrentSense_HasNewSample(void)
+uint8_t CurrentSense_TryReadRaw(CurrentRaw *raw)
 {
 #if AXIS_COMMAND_BENCH_ENABLE && DRIVE_DIAGNOSTICS_ENABLE
   uint32_t check_cycles = DWT->CYCCNT;
@@ -161,17 +161,10 @@ uint8_t CurrentSense_HasNewSample(void)
   previous_success_check_cycles = check_cycles;
   previous_success_check_valid = 1U;
 #endif
+  raw->u = (uint16_t)hadc1.Instance->JDR1;
+  raw->w = (uint16_t)hadc3.Instance->JDR1;
+  raw->v = (uint16_t)hadc2.Instance->JDR1;
+  raw->bus = (uint16_t)hadc3.Instance->JDR2;
   return 1U;
 }
 /* ADC CHECK TRACE END */
-
-void CurrentSense_GetRaw(uint16_t *iu,
-                         uint16_t *iv,
-                         uint16_t *iw,
-                         uint16_t *vbus)
-{
-  *iu = (uint16_t)hadc1.Instance->JDR1;
-  *iw = (uint16_t)hadc3.Instance->JDR1;
-  *iv = (uint16_t)hadc2.Instance->JDR1;
-  *vbus = (uint16_t)hadc3.Instance->JDR2;
-}

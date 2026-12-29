@@ -928,3 +928,65 @@ Total ROM Size (Code + RO Data + RW Data) 70520 ( 68.87kB)
 7c1695dc53fb76db6a7e310f040e148c1bb2da7c3555d20c1387285bca8419be  FOC_T_CommandBench.hex
 e3db51c3802dfdbe107a6cebf6a00fa75ebbc8c83863c471ac91f6c40dafcf60  FOC_T_CommandBench.axf
 a0246fcc324fa9566bda9ebd5a18c639d77b128e3218de00ddd6b28a33e4419e  FOC_T_CommandBench.map
+
+009.07 | refactor/adc-read | 2026-12-29 | base 947adb32f390b437237b5f7189ee02c85485d891 + changes below
+ADC consumer: AppRuntime selects the original read slot, CurrentSense checks/clears/reads once.
+SRC PASS. No old split entry in App or tests. No change to Core, HAL, .ioc, ADC sequence, control settings or protection policy.
+Builds used two isolated git archives of the base with the firmware changes below. Local unsaved-to-Git Keil project/options excluded.
+ARMCC 5.06u7, UV4 -r MDK-ARM/FOC_T.uvprojx -t <target> -j0. BUILD PASS. No download or regeneration.
+COMPILE-TIME PASS. ARMCC --cpu Cortex-M7.fp.dp --c99 --gnu -c for rtos_policy_compile_checks.c and axis_status_compile_checks.c under both profiles.
+5 Algorithm sources compiled individually with only App/Algorithm, App/Common and App/Board includes.
+HOST PASS. GCC 4.5.3, simulated hardware. Legacy Cygwin path warnings. Under tests/:
+  run_runtime_boot_host.py: 8 JEOS combinations, diagnostic 263 assertions. Normal/Bench diagnostics off 132281/138386 and on 138386/144491.
+  Register stubs check short-circuit, unchanged destination on miss, no retry, clear order and four reads U/W/V/bus. No reuse or offset advance on miss.
+  run-command-host.ps1: 433204 FastISR assertions. run_command_bench_host.py: 9 configuration cases plus bench/port/safety.
+  run_idle_hook_host.py, run-can-host.ps1, run-can-service-host.ps1: PASS.
+  run_telemetry_format_host.py --source App/Service/telemetry_format.c --include App/Service: PASS (default Core paths obsolete).
+  Offline comparison: each revision's tests/axis_runtime_host.c with TIM1 body and CommitDuty extracted from its app_runtime.c.
+  Same 8 normal-profile scenarios at -O2. 240925 ticks / 22165937 bytes per trace. Identical duty/enable/disable sequence, status, fault, command, Axis, speed and ADC counts.
+  SHA256 both traces: 655702545fa9ad3b6b2bc0f73d9a2fab799691c7ae74f804fab5b23f1a2aede5.
+RAM RW+ZI 25784/26080 B, unchanged. Static stack excludes exceptions, nesting and unresolved calls. Flash ROM down 28 B each from 006.06.
+HW NOT_RUN. No physical ADC simultaneity, sample timing, ISR latency, stack high-water or output verification.
+SHA256 changes:
+0348365eb7e1d69f41296f7dcf58f9b71c9a64fd966095e3d834e9662b88b707  App/Algorithm/current_feedback.h
+f062960355ea168d95cac7244769caabc7de53f66b55a2d8d08407664fdda5a7  App/Application/app_runtime.c
+97e60a991f6c6db88b8cebe4e1fc571e8d14017eedda53ccfc7f96354054ac5b  App/Application/app_runtime.h
+d8ce7993682971cf2d502755f2aacd81ecbd0fb88a27f8b379a6c6e6e4da703d  App/Board/current_sense.c
+0339d9f5277e82c272af23096f736bbcba0608e413a19a94bcdf6bd3b0f6fd3a  App/Board/current_sense.h
+546fa845ad737e312f7c741d111134e3fa1344ff75b61d6a1b42ee41e2ac1c91  App/Common/current_raw.h
+2652e8e00caa0a11dace8c269808c6a0fbb7f93bcbfb44cced13805e625809c4  tests/axis_runtime_host.c
+44919e72109bb7f9e02d246d728bc7529af47b00d77e33ff00c10bcde9e29a85  tests/run_runtime_boot_host.py
+
+FOC_T | 208 source/header matches. 71 C + 1 ASM. 0 errors, 0 warnings.
+Direct IRQ reach 98 symbols incl. TryReadRaw, no RTOS calls. No legacy ADC entry or ADC fault trace.
+Static depth bytes: TIM1_UP_IRQHandler=272, AppRuntime_FastISR=240, StartAppTask=216, StartAxisTask=184, StartCanTask=120, prvIdleTask=104, prvTimerTask=280
+Idle_Stack 0x24000e5c Data 512 cmsis_os2.o(.bss)
+Timer_Stack 0x240010b8 Data 1024 cmsis_os2.o(.bss)
+ucHeap 0x240014b8 Data 16384 heap_4.o(.bss)
+STACK 0x240054b8 Section 4096 startup_stm32h750xx.o(STACK)
+__initial_sp 0x240064b8 Data 0 startup_stm32h750xx.o(STACK)
+Load Region LR_IROM1 (Base: 0x08000000, Size: 0x0000f420, Max: 0x00020000, ABSOLUTE, COMPRESSED[0x0000f1a8])
+Execution Region ER_IROM1 (Exec base: 0x08000000, Load base: 0x08000000, Size: 0x0000f140, Max: 0x00020000, ABSOLUTE)
+Execution Region RW_IRAM1 (Exec base: 0x20000000, Load base: 0x0800f140, Size: 0x00000000, Max: 0x00020000, ABSOLUTE)
+Execution Region RW_IRAM2 (Exec base: 0x24000000, Load base: 0x0800f140, Size: 0x000064b8, Max: 0x00080000, ABSOLUTE, COMPRESSED[0x00000068])
+Total ROM Size (Code + RO Data + RW Data) 61864 ( 60.41kB)
+d04d133a7e186b281c41a3eb948a4ed70d68889107b42696f268e6acc2b56d20  FOC_T.hex
+723bc9f348333ce89083338d58c720b5b3aa100eb6577d2256d995ac01f0669f  FOC_T.axf
+6adef092f2f458a38fa122f58ac7bff815a6e8fe297fdf4d883d7e150cfaa112  FOC_T.map
+
+FOC_T_CommandBench | 208 source/header matches. 71 C + 1 ASM. 0 errors, 0 warnings.
+Direct IRQ reach 106 symbols incl. TryReadRaw, no RTOS calls. No legacy ADC entry or ADC fault trace.
+Static depth bytes: TIM1_UP_IRQHandler=256, AppRuntime_FastISR=224, StartAppTask=232, StartAxisTask=120, StartCanTask=340, prvIdleTask=176, prvTimerTask=280
+Idle_Stack 0x24000f84 Data 512 cmsis_os2.o(.bss)
+Timer_Stack 0x240011e0 Data 1024 cmsis_os2.o(.bss)
+ucHeap 0x240015e0 Data 16384 heap_4.o(.bss)
+STACK 0x240055e0 Section 4096 startup_stm32h750xx.o(STACK)
+__initial_sp 0x240065e0 Data 0 startup_stm32h750xx.o(STACK)
+Load Region LR_IROM1 (Base: 0x08000000, Size: 0x000112a4, Max: 0x00020000, ABSOLUTE, COMPRESSED[0x00010fe8])
+Execution Region ER_IROM1 (Exec base: 0x08000000, Load base: 0x08000000, Size: 0x00010f78, Max: 0x00020000, ABSOLUTE)
+Execution Region RW_IRAM1 (Exec base: 0x20000000, Load base: 0x08010f78, Size: 0x00000000, Max: 0x00020000, ABSOLUTE)
+Execution Region RW_IRAM2 (Exec base: 0x24000000, Load base: 0x08010f78, Size: 0x000065e0, Max: 0x00080000, ABSOLUTE, COMPRESSED[0x00000070])
+Total ROM Size (Code + RO Data + RW Data) 69608 ( 67.98kB)
+257b6c716c1473a9984cabf380578661ba8f2c5b89927c32b42d10d613ee9ccc  FOC_T_CommandBench.hex
+27df88617cef3ce759604644a1e00066cc3f88a8e63a1b758be77dfb4dcdf079  FOC_T_CommandBench.axf
+d5c5fc7577f15c92de58a77003ec55dec1c0bfd49e6a0264e052ee1a9b832f75  FOC_T_CommandBench.map

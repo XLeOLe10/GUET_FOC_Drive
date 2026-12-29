@@ -1,10 +1,9 @@
 #ifndef CURRENT_FEEDBACK_H
 #define CURRENT_FEEDBACK_H
 
-#include <stdint.h>
+#include "current_raw.h"
 #include "drive_diagnostics.h"
 
-typedef struct { uint16_t u, v, w, bus; } CurrentRaw;
 typedef struct {
     float ia, ib, ic, vbus;
 #if DRIVE_DIAGNOSTICS_ENABLE

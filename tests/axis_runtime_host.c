@@ -82,19 +82,20 @@ void AD2S1210_GetSnapshot(AD2S1210_FeedbackSnapshot *s)
     s->valid = s->speed_valid = 1U;
     s->fault = resolver_fault;
 }
-uint8_t CurrentSense_HasNewSample(void)
+/* Host ISR only. Inject time changes and count simulated ADC attempts.
+ * Fill this tick's non-null local raw codes on success, leave them alone
+ * on a simulated miss. Single-threaded, no hardware. */
+uint8_t CurrentSense_TryReadRaw(CurrentRaw *raw)
 {
     adc_checks++;
     /* Change time after the initial guards, before the final permit. */
     if (final_tick && scenario == LATE_FEEDBACK) DWT->CYCCNT += feedback_age_limit_cycles + 1U;
     if (expire_at_adc) now_ms = command_core.active.expires_tick_ms;
-    return (uint8_t)!(final_tick && scenario == ADC_MISS);
-}
-void CurrentSense_GetRaw(uint16_t *u, uint16_t *v, uint16_t *w, uint16_t *bus)
-{
+    if (final_tick && scenario == ADC_MISS) return 0U;
     adc_reads++;
-    *u = *v = *w = 2048U;
-    *bus = 100U;
+    raw->u = raw->v = raw->w = 2048U;
+    raw->bus = 100U;
+    return 1U;
 }
 
 #include "commit_duty_under_test.h"
