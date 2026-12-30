@@ -1,7 +1,6 @@
 #ifndef OPEN_FOC_H
 #define OPEN_FOC_H
 
-#include "current_feedback.h"
 #include "foc_types.h"
 
 /* Axis only. Init once at startup, then Stop/NeutralDuty/Run only in TIM1.
@@ -28,7 +27,13 @@ void OpenFOC_ApplyCommand(const FOC_Command *command);
 void OpenFOC_MirrorControl(uint8_t running, uint8_t aligning);
 #endif
 void OpenFOC_SetRotorFeedback(float angle_rad, float rpm, uint8_t valid);
-void OpenFOC_SetPhaseCurrent(const CurrentFeedback *sample);
+
+/* Runtime only, once per TIM1 tick. Borrow this tick's finite signed U/V
+ * currents [A] for the call. Zero is valid. NULL invalidates current and
+ * skips the transform. Only TIM1 writes private FOC feedback. No retained
+ * pointer, return value, hardware access or output permission. */
+void OpenFOC_SetPhaseCurrent(const FOC_PhaseCurrent *sample);
+
 void OpenFOC_GetSpeed(volatile float *reference, volatile float *measured);
 
 /* Axis only in TIM1. BeginAlignment resets PI, Step holds zero Iq. Finish

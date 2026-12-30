@@ -12,6 +12,7 @@ typedef enum {
 } FOC_ControlState;
 
 typedef struct { float speed_rpm, iq_limit_a; } FOC_Command;
+typedef struct { float ia, ib; } FOC_PhaseCurrent; /* U, V [A] for this tick */
 typedef struct { float speed_rpm, id_a, iq_a, uq_ff; } FOC_Reference;
 typedef struct { float ud, uq; } FOC_DqVoltage;
 typedef struct { float u, v, w; } FOC_PhaseDuty;

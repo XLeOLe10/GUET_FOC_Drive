@@ -98,7 +98,7 @@ void OpenFOC_SetRotorFeedback(float angle_rad, float rpm, uint8_t valid)
     FOC_SetRotor(&foc, angle_rad, rpm, valid);
 }
 
-void OpenFOC_SetPhaseCurrent(const CurrentFeedback *sample)
+void OpenFOC_SetPhaseCurrent(const FOC_PhaseCurrent *sample)
 {
     FOC_TransformCurrent(&foc, sample);
 }

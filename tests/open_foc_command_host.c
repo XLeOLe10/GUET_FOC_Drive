@@ -840,7 +840,7 @@ static void pi_instances_and_limits(void)
 static void modulation_and_feedback(void)
 {
     float u, v, w;
-    CurrentFeedback phase = { .ia = 0.25f, .ib = -0.125f, .ic = -0.125f, .vbus = 24.0f };
+    const FOC_PhaseCurrent phase = { .ia = 0.25f, .ib = -0.125f };
     CommitDuty(AxisMachine_Init());
     CHECK(FOC_SPEED_DIVIDER == 20U);
     SVPWM(0.2f, 0.0f, &u, &v, &w);

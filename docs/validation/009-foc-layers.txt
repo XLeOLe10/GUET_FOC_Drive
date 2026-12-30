@@ -990,3 +990,74 @@ Total ROM Size (Code + RO Data + RW Data) 69608 ( 67.98kB)
 257b6c716c1473a9984cabf380578661ba8f2c5b89927c32b42d10d613ee9ccc  FOC_T_CommandBench.hex
 27df88617cef3ce759604644a1e00066cc3f88a8e63a1b758be77dfb4dcdf079  FOC_T_CommandBench.axf
 d5c5fc7577f15c92de58a77003ec55dec1c0bfd49e6a0264e052ee1a9b832f75  FOC_T_CommandBench.map
+
+009.08 | refactor/adc-read | 2026-12-30 | base ea650fb431c78b69622d16a40df3be6890ab6033 + changes below
+SRC PASS. TIM1 Runtime copies this tick's ia/ib to FOC_PhaseCurrent. NULL on miss or during offset acquisition.
+Unchanged Board, Axis, ADC conversion, scheduler, PWM and protection policy. No new firmware files.
+COMPILE-TIME PASS. GCC 4.5.3 -MM rejected the old header chain. Both diagnostic configurations pass on new App.
+ARMCC --cpu Cortex-M7.fp.dp --c99 --gnu -c, 5 independent Algorithm sources plus RTOS/Axis assertions for both profiles.
+BUILD PASS. ARMCC 5.06u7. UV4 -r MDK-ARM/FOC_T.uvprojx -t <target> -j0. Isolated archives with the App changes below.
+Tracked Keil project/options from base. Local .uvoptx/.uvprojx edits excluded. No regeneration or download.
+HOST PASS. Cygwin GCC 4.5.3 on Windows, simulated hardware. Legacy Cygwin path warnings.
+  run_runtime_boot_host.py | 8 JEOS cases, 6096/6097 boundary, distinct U/V at Clarke, valid 0 A after a miss.
+  Processing assertions normal/Bench, diagnostics off 132307/138413, on 138412/144518.
+  run-command-host.ps1 | Axis/FOC include scan, 994/1103 FOC assertions, 433204 FastISR assertions across 8 scenarios.
+  run_command_bench_host.py | bench/port/safety and 9 profiles. run_idle_hook_host.py PASS.
+  run-can-host.ps1 | 135945 assertions. run-can-service-host.ps1 | 216 scenarios.
+  run_telemetry_format_host.py --source App/Service/telemetry_format.c --include App/Service | 9886809 assertions.
+  Offline GCC -O2 comparison vs base with tests/axis_runtime_host.c and each build's actual FastISR and CommitDuty.
+  240925 ticks per input set, 22165937 bytes per trace. Duty, enable, disable, status, fault, command, Axis, speed and ADC counts identical.
+  Set A standard fixture. Set B after ready, U=2062+ticks%11, V=2042+ticks%7, W=2048+ticks%13 (simulated ADC counts).
+  Set A both SHA256 655702545fa9ad3b6b2bc0f73d9a2fab799691c7ae74f804fab5b23f1a2aede5
+  Set B both SHA256 6a4eb011800459a439bdb09544d830ce1727a5b5ba2d59f416999b1c3dba1e52
+HW NOT_RUN. Physical sampling, IRQ timing, actual stack high-water and output behavior remain unverified.
+Static call depth excludes exception context, nesting and unresolved calls. SHA256 changes:
+85ededec75a670f92462d4089b1c20af4569a601f515bef25f2cef18cc2ce3c2 App/Algorithm/foc_method.c
+8d1876bc68844c6d70e2422ad00c281fa5acfdf5767ae66246fbac4fdd32e996 App/Algorithm/foc_method.h
+f3c602253eb0705185abc50f4e4b1dcb2fc4b7fc4c5bc809823ccd29be516962 App/Algorithm/foc_types.h
+475c57da585dae388f4e9e8bdcb6bc8a3a5547966ca05a9c720863518f74113c App/Algorithm/open_foc.c
+8114c7ea51bf186edd6ca49511985256a0c83dd3c5c45ae11e457698e498797e App/Algorithm/open_foc.h
+ab3edc0036af4befbdb1547fdb9455603211271a103276a0dda95ba13f540927 App/Application/app_runtime.c
+a99fb845475a655f15f0ac230b706897da1ca675d396b0cc6a34a33f177e765f App/Application/app_runtime.h
+c6d365e5a7c4f31974aa9d3d96958b58c0b393c56218afc51bacb858d9576c47 tests/axis_runtime_host.c
+d9902082734507f8c214d5eb0f6c100a813f0584aa59288454758e86db939c19 tests/open_foc_command_host.c
+216c5ae47402ad879dd988c8a069c5bb537a1fc71bce778fc7a9ad4c56f7d48c tests/run-command-host.ps1
+a0a42d7d68760968aefdeec6706545ac4fd3a994a56395420bef6f1df34c4c7a tests/run_runtime_boot_host.py
+
+FOC_T 212 tracked source/header/ioc files match. 71 C + 1 ASM. 0 errors, 0 warnings.
+ARMCC .d PASS: only app_runtime of the five inspected modules includes both ADC headers.
+98 reachable symbols from TIM1, same direct edges as 009.07, no RTOS.
+TIM1_UP_IRQHandler=272 AppRuntime_FastISR=240 StartAppTask=216 StartAxisTask=184 StartCanTask=120 prvIdleTask=104 prvTimerTask=280
+Idle_Stack 0x24000e5c Data 512 cmsis_os2.o(.bss)
+Timer_Stack 0x240010b8 Data 1024 cmsis_os2.o(.bss)
+ucHeap 0x240014b8 Data 16384 heap_4.o(.bss)
+STACK 0x240054b8 Section 4096 startup_stm32h750xx.o(STACK)
+__initial_sp 0x240064b8 Data 0 startup_stm32h750xx.o(STACK)
+Load Region LR_IROM1 (Base: 0x08000000, Size: 0x0000f444, Max: 0x00020000, ABSOLUTE, COMPRESSED[0x0000f1cc])
+Execution Region ER_IROM1 (Exec base: 0x08000000, Load base: 0x08000000, Size: 0x0000f164, Max: 0x00020000, ABSOLUTE)
+Execution Region RW_IRAM1 (Exec base: 0x20000000, Load base: 0x0800f164, Size: 0x00000000, Max: 0x00020000, ABSOLUTE)
+Execution Region RW_IRAM2 (Exec base: 0x24000000, Load base: 0x0800f164, Size: 0x000064b8, Max: 0x00080000, ABSOLUTE, COMPRESSED[0x00000068])
+Total RW Size (RW Data + ZI Data) 25784 ( 25.18kB)
+Total ROM Size (Code + RO Data + RW Data) 61900 ( 60.45kB)
+b04a660c9c63749011458823c54b6b30c877c207440625bbb1d3d06fa082ab9e FOC_T.hex
+d6dc65171ab4712908383dd23d0ae9d6bab917209337619a9f45dbaf27aac07a FOC_T.axf
+010414667b7c68fa4c55578196fcf3c7528bce982432bc85a2b09c1d309838b0 FOC_T.map
+
+FOC_T_CommandBench 212 tracked source/header/ioc files match. 71 C + 1 ASM. 0 errors, 0 warnings.
+ARMCC .d PASS: only app_runtime of the five inspected modules includes both ADC headers.
+106 reachable symbols from TIM1, same direct edges as 009.07, no RTOS.
+TIM1_UP_IRQHandler=264 AppRuntime_FastISR=232 StartAppTask=232 StartAxisTask=120 StartCanTask=340 prvIdleTask=176 prvTimerTask=280
+Idle_Stack 0x24000f84 Data 512 cmsis_os2.o(.bss)
+Timer_Stack 0x240011e0 Data 1024 cmsis_os2.o(.bss)
+ucHeap 0x240015e0 Data 16384 heap_4.o(.bss)
+STACK 0x240055e0 Section 4096 startup_stm32h750xx.o(STACK)
+__initial_sp 0x240065e0 Data 0 startup_stm32h750xx.o(STACK)
+Load Region LR_IROM1 (Base: 0x08000000, Size: 0x000112c0, Max: 0x00020000, ABSOLUTE, COMPRESSED[0x00011004])
+Execution Region ER_IROM1 (Exec base: 0x08000000, Load base: 0x08000000, Size: 0x00010f94, Max: 0x00020000, ABSOLUTE)
+Execution Region RW_IRAM1 (Exec base: 0x20000000, Load base: 0x08010f94, Size: 0x00000000, Max: 0x00020000, ABSOLUTE)
+Execution Region RW_IRAM2 (Exec base: 0x24000000, Load base: 0x08010f94, Size: 0x000065e0, Max: 0x00080000, ABSOLUTE, COMPRESSED[0x00000070])
+Total RW Size (RW Data + ZI Data) 26080 ( 25.47kB)
+Total ROM Size (Code + RO Data + RW Data) 69636 ( 68.00kB)
+115e7cad8a103875b928b13f6de223269d782c0edf8ec343ba8b235f8c5e31db FOC_T_CommandBench.hex
+5de6a44d47ad3cd3021efdcfd6d11751d5fd0998b7c07b241a7e98eec58adc00 FOC_T_CommandBench.axf
+a05a1ea55e8569b86d70d9c2167f74238d2295c6616394e78a2c7b0dfe861f28 FOC_T_CommandBench.map

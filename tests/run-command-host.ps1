@@ -34,6 +34,13 @@ try {
     foreach ($mode in @('default', 'diagnostics')) {
         $diagnose = @()
         if ($mode -eq 'diagnostics') { $diagnose += '-DDRIVE_DIAGNOSTICS_ENABLE=1' }
+        # Check transitive includes too. Runtime owns the ADC-to-FOC handoff.
+        $deps = & $Compiler @diagnose -std=c99 -MM -I App/Application -I App/Algorithm -I App/Common -I App/Board -I App/Service `
+            App/Application/axis_state_machine.c App/Algorithm/open_foc.c App/Algorithm/foc_method.c App/Algorithm/foc_identify.c
+        if ($LASTEXITCODE -ne 0) { throw 'Axis/FOC dependency scan failed' }
+        $adcHeaders = $deps -match 'current_(feedback|raw)\.h'
+        if ($adcHeaders) { throw "Axis/FOC ($mode) depends on ADC headers: $adcHeaders" }
+        Write-Output "PASS: Axis/FOC ($mode) independent of current_feedback.h and current_raw.h"
         $binary = "./build/command-host/open_foc_command_host-$mode.exe"
         Write-Output "FOC integration ($mode)"
         & $Compiler @diagnose -std=c99 -Wall -Wextra -Werror -I build/command-host -I tests/host_stubs -I App/Application -I App/Algorithm -I App/Common -I App/Service -I App/Board -I Core/Inc `

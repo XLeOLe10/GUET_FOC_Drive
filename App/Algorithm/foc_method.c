@@ -38,7 +38,7 @@ void FOC_SetRotor(FOC_Handle *f, float angle, float rpm, uint8_t valid)
         FOC_UpdateElectricalAngle(f);
 }
 
-void FOC_TransformCurrent(FOC_Handle *f, const CurrentFeedback *sample)
+void FOC_TransformCurrent(FOC_Handle *f, const FOC_PhaseCurrent *sample)
 {
     FOC_Feedback *fb = &f->feedback;
     fb->current_valid = (uint8_t)(sample != NULL);

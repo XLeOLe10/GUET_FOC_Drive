@@ -9,6 +9,7 @@
 #include "foc_config.h"
 #include "board_pwm.h"
 #include "current_sense.h"
+#include "current_feedback.h"
 #include "ad2s1210.h"
 #include <stdio.h>
 #include <stdlib.h>

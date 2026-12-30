@@ -116,7 +116,8 @@ uint32_t AppRuntime_GetBootIdentity(uint32_t words[4]);
  * FastISR (TIM1 update only, no arguments or return) owns live control and
  * CCR submission. Request one ADC read from Board before the resolver copy
  * in Bench, after the slow-loop slot otherwise. Only use successful 12-bit
- * codes in this tick. A miss skips calibration and invalidates current.
+ * codes in this tick. Pass U/V [A] to FOC only for the duration of the
+ * call. A miss skips calibration. Both misses and offset samples pass NULL.
  * Keep the active-command/output fault path and recheck permission under
  * PRIMASK. Veto removes enable.
  * Pass device health to Axis for admission. If Axis requests completion,

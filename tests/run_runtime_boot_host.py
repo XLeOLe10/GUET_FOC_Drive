@@ -1124,11 +1124,13 @@ static HostTim timer;
 #include "current_adc_phase_under_test.h"
 
 static unsigned phase, clarke_calls, sin_calls, park_calls;
+static float observed_ia, observed_ib;
 static float observed_angle, observed_alpha, observed_beta, observed_sine, observed_cosine;
 static int Near(float a, float b) { return Value_fabsf(a - b) < 0.0001f; }
 static void ObserveClarke(float *alpha, float *beta, float ia, float ib)
 {
     CHECK(phase == 3U); clarke_calls++;
+    observed_ia = ia; observed_ib = ib;
     clarke(alpha, beta, ia, ib);
     observed_alpha = *alpha; observed_beta = *beta;
 }
@@ -1251,7 +1253,9 @@ static void Calibrate(void)
 }
 int main(void)
 {
-    static const uint16_t sample[4] = {1100U, 2010U, 2980U, 800U};
+    /* Distinct U/V currents expose a swapped or duplicated FOC input. */
+    static const uint16_t sample[4] = {1100U, 2010U, 2970U, 800U};
+    static const uint16_t zero[4] = {1000U, 2000U, 3000U, 800U};
     static const uint16_t changed[4] = {4000U, 3990U, 3980U, 2000U};
     CurrentFeedback_Init();
     CHECK(CurrentFeedback_IsReady() == 0U);
@@ -1274,8 +1278,9 @@ int main(void)
 #if DRIVE_DIAGNOSTICS_ENABLE
     CHECK(Near(current.ia_adc, -3.0517578125f));
 #endif
-    CHECK(Near(current.ib, -0.30517578125f) && Near(current.ic, 0.6103515625f));
-    CHECK(Near(current.ia, -0.30517578125f));
+    CHECK(Near(current.ib, -0.30517578125f) && Near(current.ic, 0.91552734375f));
+    CHECK(Near(current.ia, -0.6103515625f));
+    CHECK(observed_ia == current.ia && observed_ib == current.ib);
     CHECK(Near(current.vbus, 800.0f * 3.3f * 301.0f / 4096.0f));
     CHECK(foc.feedback.current_valid);
     foc.runtime.mode = FOC_CONTROL_SPEED_CURRENT_LOOP;
@@ -1305,6 +1310,8 @@ int main(void)
     CHECK(sin_calls == 6U && observed_angle == foc.runtime.open_loop_theta_e);
     CHECK(observed_angle > 0.0f && observed_angle < 0.01f);
     CheckMissingDoesNotAdvance();
+    CHECK(Iteration(1U, 1U, zero, zero, 0.0f, 0.0f) == 1U);
+    CHECK(foc.feedback.current_valid && foc.feedback.id_a == 0.0f && foc.feedback.iq_a == 0.0f);
 #if AXIS_COMMAND_BENCH_ENABLE
     printf("PASS: %u Bench early-ADC processing assertions (actual runtime/feedback/TryReadRaw and math)\n", assertions);
 #else

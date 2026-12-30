@@ -779,9 +779,17 @@ void AppRuntime_FastISR(void)
 #if !AXIS_COMMAND_BENCH_ENABLE
     sample_ok = CurrentSense_TryReadRaw(&raw);
 #endif
-    /* Consume exactly one fresh frame. A calibration frame still counts
-     * for ADC timing, but cannot enter the current PI. */
-    OpenFOC_SetPhaseCurrent(sample_ok ? CurrentFeedback_Process(&raw) : NULL);
+    /* A calibration frame counts for ADC timing but has no phase current. */
+    const CurrentFeedback *feedback = sample_ok ? CurrentFeedback_Process(&raw) : NULL;
+    if (feedback != NULL)
+    {
+        const FOC_PhaseCurrent phase_current = { .ia = feedback->ia, .ib = feedback->ib };
+        OpenFOC_SetPhaseCurrent(&phase_current);
+    }
+    else
+    {
+        OpenFOC_SetPhaseCurrent(NULL);
+    }
     /* ADC RAW PROCESS END */
     if (sample_ok == 0U)
     {
