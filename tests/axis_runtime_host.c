@@ -41,7 +41,8 @@ HostDwt host_dwt;
 volatile uint32_t board_fault_mask;
 volatile uint8_t board_output_enabled;
 static uint32_t now_ms, mask, resolver_fault;
-static uint8_t final_tick, expire_at_adc;
+static uint8_t final_tick, expire_at_adc, guard_mismatch, rotor_invalid;
+static unsigned snapshots_at_fault, adc_checks_at_fault;
 static FOC_PhaseDuty duty;
 static unsigned writes, neutral_writes, enables;
 uint32_t BoardIO_GetTickMs(void) { return now_ms; }
@@ -52,6 +53,11 @@ void __DMB(void) {}
 uint32_t __get_IPSR(void) { return 25U; }
 osKernelState_t osKernelGetState(void) { return osKernelInactive; }
 osThreadId_t osThreadGetId(void) { return NULL; }
+uint32_t BoardSafety_OutputGuardOK(uint8_t prepared)
+{
+    CHECK(prepared == power_pwm_prepared);
+    return !guard_mismatch;
+}
 void BoardSafety_DisableOutputs(void) { board_output_enabled = 0U; }
 void BoardSafety_SetOutputsEnabled(uint8_t enable)
 {
@@ -61,6 +67,8 @@ void BoardSafety_SetOutputsEnabled(uint8_t enable)
 }
 void BoardSafety_LatchFault(uint32_t reason)
 {
+    snapshots_at_fault = snapshots;
+    adc_checks_at_fault = adc_checks;
     BoardSafety_DisableOutputs();
     board_fault_mask |= reason;
     BoardSafety_OnFaultLatched();
@@ -80,7 +88,7 @@ void AD2S1210_GetSnapshot(AD2S1210_FeedbackSnapshot *s)
     s->sample_tick_ms = now_ms;
     s->position_rad = 0.75f;
     s->speed_rpm = 0.0f;
-    s->valid = s->speed_valid = 1U;
+    s->valid = s->speed_valid = (uint8_t)!rotor_invalid;
     s->fault = resolver_fault;
 }
 /* Host ISR only. Inject time changes and count simulated ADC attempts.
@@ -240,9 +248,46 @@ static void RunScenario(void)
     printf("PASS: final-tick scenario %u, %u FastISR calls\n", (unsigned)scenario, ticks);
 }
 
+/* Host-only injection after approval. No hardware. Verify the first fault
+ * precedes routine register writes and each earlier shutdown stays early. */
+static void TestProtection(void)
+{
+    const CurrentFeedback sample = { .ia = 0.0f };
+    unsigned before;
+    CHECK(CheckRunProtection(1U, 1U, &sample) == 0U);
+    CHECK(CheckRunProtection(1U, 1U, NULL) == 0U); /* Offset frame, not a miss. */
+    CHECK(CheckRunProtection(1U, 0U, NULL) == BOARD_FAULT_ADC_FRAME);
+    CHECK(CheckRunProtection(0U, 1U, &sample) == BOARD_FAULT_FEEDBACK);
+    CHECK(CheckRunProtection(0U, 0U, NULL) == (BOARD_FAULT_FEEDBACK | BOARD_FAULT_ADC_FRAME));
+
+    PrepareCalibration();
+    before = snapshots;
+    guard_mismatch = 1U;
+    Tick();
+    guard_mismatch = 0U;
+    CHECK(snapshots_at_fault == before && board_fault_mask == BOARD_FAULT_OUTPUT_GUARD);
+    CHECK(!enables && !board_output_enabled && !axis_command_permit && !command_core.active_valid);
+    Tick();
+    AxisMachine_TaskStep();
+    CHECK(!enables && !board_output_enabled && AxisMachine_State() == AXIS_STATE_FAULT);
+
+    PrepareCalibration();
+    Tick();
+    CHECK(board_output_enabled);
+    before = adc_checks;
+    rotor_invalid = 1U;
+    Tick();
+    rotor_invalid = 0U;
+    CHECK(adc_checks_at_fault == before && board_fault_mask == BOARD_FAULT_FEEDBACK);
+    CHECK(!enables && !board_output_enabled && !axis_command_permit && !command_core.active_valid);
+    CHECK(writes && neutral_writes == writes);
+    puts("PASS: run protection, early output guard and feedback shutdown before ADC");
+}
+
 int main(void)
 {
     for (scenario = SUCCESS; scenario <= BOARD_FAULT; scenario++) RunScenario();
+    TestProtection();
     printf("PASS: %u FastISR assertions, synthetic HOST inputs only\n", assertions);
     return 0;
 }

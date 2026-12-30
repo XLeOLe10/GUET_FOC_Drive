@@ -1061,3 +1061,81 @@ Total ROM Size (Code + RO Data + RW Data) 69636 ( 68.00kB)
 115e7cad8a103875b928b13f6de223269d782c0edf8ec343ba8b235f8c5e31db FOC_T_CommandBench.hex
 5de6a44d47ad3cd3021efdcfd6d11751d5fd0998b7c07b241a7e98eec58adc00 FOC_T_CommandBench.axf
 a05a1ea55e8569b86d70d9c2167f74238d2295c6616394e78a2c7b0dfe861f28 FOC_T_CommandBench.map
+
+009.09 | refactor/pwm-protection | 2026-12-30 | base f104ef39c859c494e929ec935c58b8659317bdb7 + changes below
+SRC PASS. Core tim.c PWM_ConfigChannel writes CCR1-3 initial 0, CCR4=1250 via HAL TIM_OCn_SetConfig.
+HAL TIM PWM_Start and TIMEx PWMN_Start set MOE (stm32h7xx_hal_tim.c:1485, stm32h7xx_hal_tim_ex.c:1132).
+BoardPWM_StartTrigger/PreparePower remove MOE. CH4 retained. Normal EN/MOE request from FastISR only.
+CommitDuty: init, BeginCycle exit, Disarm after fault, RunFast, EndCycle veto. All retained. NULL writes nothing.
+Axis command port can disable. BoardSafety_LatchFault disables before recording. No added thresholds or automatic recovery.
+COMPILE-TIME PASS. ARMCC --cpu Cortex-M7.fp.dp --c99 --gnu -c: both RTOS and Axis assertions in each profile, 5 Algorithm sources independently.
+BUILD PASS. ARMCC 5.06u7. UV4 -r MDK-ARM/FOC_T.uvprojx -t <target> -j0 on isolated base exports with App changes below.
+Local .uvoptx/.uvprojx edits excluded. No regeneration or download. ROM +144/+28 B, static RAM and TIM1 stack depth unchanged.
+HOST PASS. Windows, GCC 4.5.3, legacy Cygwin path warnings. Tests under tests/ or temporary comparisons in build/009-09-pwm/.
+  run_runtime_boot_host.py: writer/source order guards, 8 JEOS cases, both profiles and diagnostics off/on.
+  run-command-host.ps1: 8 final-tick scenarios plus protection checks, 698591 FastISR assertions. Rotor loss while driving trips before ADC.
+  run_command_bench_host.py: 102 disabled safety and 447 PWM runtime checks incl. six HAL interruption points, 9 profiles.
+  run_idle_hook_host.py, run_telemetry_format_host.py --source App/Service/telemetry_format.c --include App/Service,
+  run-can-host.ps1 (135945 assertions), run-can-service-host.ps1 (216 scenarios) PASS.
+  GCC -O2 before/after replay of production FastISR and CommitDuty using simulated inputs. Compare all ordered bytes per pair.
+  Normal 8 scenarios, 240925 calls per input set. A fixed inputs and B varying U/V/W with consistent readback stub.
+  C uses B inputs with production BoardSafety, simulated GPIO ODR following BSRR, loss of enable via DisableOutputs.
+  Compare PWM triplets, enable/disable sequence, statuses, commands, faults, ADC counts and speed. C includes DSB register snapshots.
+  Normal set A 22165937 B. Both SHA256 655702545fa9ad3b6b2bc0f73d9a2fab799691c7ae74f804fab5b23f1a2aede5
+  Normal set B 22165937 B. Both SHA256 6a4eb011800459a439bdb09544d830ce1727a5b5ba2d59f416999b1c3dba1e52
+  Normal set C 26743961 B. Both SHA256 bf0db792a4362656fa77f17a20059e8ec3c42dabba7f59411fd3047a1298c7bd
+  Additional normal injections, new behavior only: unexpected EN or MOE, wrong EN mode, lost EN or MOE while driving.
+  All five latched OUTPUT_GUARD, disabled outputs, retained CH4, revoked command, entered FAULT without restart.
+  Bench 9x6180 calls per configuration with production BoardSafety. Includes command expiry, STOP, active ADC miss,
+  stale rotor feedback, unexpected MOE/EN and existing fault. Compare neutral duty, guard, shutdown, command/status and register events.
+  Bench diagnostics=0 5059658 B. Both SHA256 72a48d201d0489f8df81835c051a8fa96c343e6eeffb9ddd15db6ac923cb7a74
+  Bench diagnostics=1 5059660 B. Both SHA256 91f2a3cb472a85b614b130db53b44431a0a33902e996a23c6fa756927d944398
+HW NOT_RUN. GPIO ODR is register data only. No physical pin, PWM edge, load, interrupt latency or stack high-water verification.
+Static depth excludes exception contexts, nesting and unresolved calls. SHA256 changes:
+305959a8e1c8e6bcc4a4458ddd12aac622d64c92e3ad70637dba604ecf840315 App/Application/app_runtime.c
+eda11de9a6290ba2cc9c80f0fc266f3c5301108810a1f81af3c0c3650a527455 App/Application/app_runtime.h
+a134607d6666f6b83672b2f1515e07332d0bded305591aae41b86a61d9cee087 App/Board/board_safety.c
+0d2ffc0fe994d7f1fef2de243bddc2bafb5c2d6eb56f8acf901a0b7f1e84d249 App/Board/board_safety.h
+3f62b091877da9796a798a5e7aa77df61e41193e6a0e61b4c2cba2830fd4a6db tests/axis_runtime_host.c
+9e2b6f4523f69e49c1e3db914cf45d2db1a24f9ab8ab23987657495bc0420d50 tests/board_pwm_host.c
+4902c04bb3bfdf62afd02414043d3ba507f55341182ddb6bfae40b37e8f3d966 tests/run-command-host.ps1
+4f5c0e8c47ef417171824e888e2ed8639e3b5af143dc4cf6600addcf2edf20da tests/run_runtime_boot_host.py
+9f01c71542742bfa7e54091d5760be1ceadd52940f566745c6929f3f3b31ac77 tests/safety_profile_host.c
+
+FOC_T 212 tracked source/header/ioc files match. 71 C + 1 ASM. 0 errors, 0 warnings.
+ARMCC .d PASS: only app_runtime of the five inspected modules includes both ADC headers.
+100 symbols reachable from TIM1. Single duty and enable owners. No RTOS calls.
+TIM1_UP_IRQHandler=272 AppRuntime_FastISR=240 StartAppTask=216 StartAxisTask=184 StartCanTask=120 prvIdleTask=104 prvTimerTask=280
+Idle_Stack 0x24000e5c Data 512 cmsis_os2.o(.bss)
+Timer_Stack 0x240010b8 Data 1024 cmsis_os2.o(.bss)
+ucHeap 0x240014b8 Data 16384 heap_4.o(.bss)
+STACK 0x240054b8 Section 4096 startup_stm32h750xx.o(STACK)
+__initial_sp 0x240064b8 Data 0 startup_stm32h750xx.o(STACK)
+Load Region LR_IROM1 (Base: 0x08000000, Size: 0x0000f4d4, Max: 0x00020000, ABSOLUTE, COMPRESSED[0x0000f25c])
+Execution Region ER_IROM1 (Exec base: 0x08000000, Load base: 0x08000000, Size: 0x0000f1f4, Max: 0x00020000, ABSOLUTE)
+Execution Region RW_IRAM1 (Exec base: 0x20000000, Load base: 0x0800f1f4, Size: 0x00000000, Max: 0x00020000, ABSOLUTE)
+Execution Region RW_IRAM2 (Exec base: 0x24000000, Load base: 0x0800f1f4, Size: 0x000064b8, Max: 0x00080000, ABSOLUTE, COMPRESSED[0x00000068])
+Total RW Size (RW Data + ZI Data) 25784 ( 25.18kB)
+Total ROM Size (Code + RO Data + RW Data) 62044 ( 60.59kB)
+4fa24baeb22e43bfefe11291f899947ac1f3d47348c28e46abc1e31824ae307c FOC_T.hex
+1c9341ecf7fc8a4aa295b1e5047a9dffa0bc8912e0afc2dc243a6f336ab56988 FOC_T.axf
+cd4855e619dc34fac3f9b128263da96525be479ed6bb905a3d30bec84744a722 FOC_T.map
+
+FOC_T_CommandBench 212 tracked source/header/ioc files match. 71 C + 1 ASM. 0 errors, 0 warnings.
+ARMCC .d PASS: only app_runtime of the five inspected modules includes both ADC headers.
+107 symbols reachable from TIM1. Single duty and enable owners. No RTOS calls.
+TIM1_UP_IRQHandler=264 AppRuntime_FastISR=232 StartAppTask=232 StartAxisTask=120 StartCanTask=340 prvIdleTask=176 prvTimerTask=280
+Idle_Stack 0x24000f84 Data 512 cmsis_os2.o(.bss)
+Timer_Stack 0x240011e0 Data 1024 cmsis_os2.o(.bss)
+ucHeap 0x240015e0 Data 16384 heap_4.o(.bss)
+STACK 0x240055e0 Section 4096 startup_stm32h750xx.o(STACK)
+__initial_sp 0x240065e0 Data 0 startup_stm32h750xx.o(STACK)
+Load Region LR_IROM1 (Base: 0x08000000, Size: 0x000112dc, Max: 0x00020000, ABSOLUTE, COMPRESSED[0x00011020])
+Execution Region ER_IROM1 (Exec base: 0x08000000, Load base: 0x08000000, Size: 0x00010fb0, Max: 0x00020000, ABSOLUTE)
+Execution Region RW_IRAM1 (Exec base: 0x20000000, Load base: 0x08010fb0, Size: 0x00000000, Max: 0x00020000, ABSOLUTE)
+Execution Region RW_IRAM2 (Exec base: 0x24000000, Load base: 0x08010fb0, Size: 0x000065e0, Max: 0x00080000, ABSOLUTE, COMPRESSED[0x00000070])
+Total RW Size (RW Data + ZI Data) 26080 ( 25.47kB)
+Total ROM Size (Code + RO Data + RW Data) 69664 ( 68.03kB)
+fb84b0762b38b1b8123b06463759eb7cf19f75671ecf03d5af1e2b710db740a1 FOC_T_CommandBench.hex
+3ba96d776feb1315731eb18e5035809ec92eb0d9326d8ef82811ae3e54727ea5 FOC_T_CommandBench.axf
+e3e2970f845fbba797e9b84e460083dbd5f79d6a64d69c92a8059d2871d2698e FOC_T_CommandBench.map

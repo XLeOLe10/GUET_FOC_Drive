@@ -2,7 +2,7 @@
 
 本页只维护**已经实现的当前架构**；拟议机制留在 spec。入口见 [docs/README.md](README.md)，移植路线见 [003 第7节](specs/003-c-port-architecture.md#7-移植表与顺序)。目标是参考 ODrive 的组织与算法，用 C 实现，不接入其 C++ 对象体系。
 
-Drive_V1 以 [006.06 Axis 选择控制操作](specs/006-axis-run-phase.md) 为基础，已完成 [009.08 FOC 相电流输入](specs/009-foc-layers.md)。[drive_diagnostics.h](../App/Common/drive_diagnostics.h) 的 DRIVE_DIAGNOSTICS_ENABLE 默认关闭。下文的 Bench 首错与间隔抓取仅在显式启用排查后编译。以下 008 板测属于历史版本。008.15 已在板上捕获相邻 SAMPLE 间隔 1998.79 µs、本次后继 SAMPLE 至软件发布 248.61 µs。008.16 在禁输出 Bench 的后台任务中对同一边沿间隔分段。[008 第 13.12 节](specs/008-can-command-protocol.md#1312-00816-相邻采样间隔分段)
+Drive_V1 以 [006.06 Axis 选择控制操作](specs/006-axis-run-phase.md) 为基础，已完成 [009.09 PWM 权限与运行保护](specs/009-foc-layers.md)。[drive_diagnostics.h](../App/Common/drive_diagnostics.h) 的 DRIVE_DIAGNOSTICS_ENABLE 默认关闭。下文的 Bench 首错与间隔抓取仅在显式启用排查后编译。以下 008 板测属于历史版本。008.15 已在板上捕获相邻 SAMPLE 间隔 1998.79 µs、本次后继 SAMPLE 至软件发布 248.61 µs。008.16 在禁输出 Bench 的后台任务中对同一边沿间隔分段。[008 第 13.12 节](specs/008-can-command-protocol.md#1312-00816-相邻采样间隔分段)
 
 本工程有两个构建目标：`FOC_T`正常配置（未确认范围，拒绝START/UPDATE）；`FOC_T_CommandBench`以编译宏强制禁功率输出，合成命令只进入同一交接核心，FOC始终停机。测试目标已由CAN接入显式STOP及完整START/UPDATE事务，经app_runtime回调发布到同一命令核心；自动Bench演练不再调度，原源码保留供HOST回归，正常目标无生产者。当前验收与板测证据入口见[008](specs/008-can-command-protocol.md)，命令机制及旧演练见[005](specs/005-command-handoff.md)。
 
@@ -150,7 +150,9 @@ flowchart LR
     COMMIT --> PWM[BoardPWM 写 CCR1-3]
     BND -->|Bench 始终传空命令| SM
     SM -->|待机或电流校准| OFF[中性占空比 / 禁功率输出]
-    I --> B[board_safety 最终许可]
+    I -->|命令许可和 Axis 决定| B[BoardSafety 控制 EN 和 MOE]
+    I -->|入口回读和运行保护| PROTECT[检查故障原因]
+    PROTECT -->|故障| F
     F[异常 / 故障入口] -->|先撤输出| B
     I -->|两列遥测副本| AX
     AX -->|普通目标 格式化和 TX_IT| U[USART1 IRQ]
@@ -314,7 +316,19 @@ TIM1 每拍只调用一次 `CurrentSense_TryReadRaw`。普通目标在旋变和�
 
 `open_foc.c OpenFOC_Stop`由 TIM1 的 `AxisMachine_Disarm` 在退出活动阶段时调用，先复位 PI 和启动沿，再返回 50% 交 Runtime 同步提交，保留未来明确START能力；硬件撤输出由命令适配/board_safety先执行。`tim.c HAL_TIM_Base_MspDeInit`仍无应用调用。CCR 预装载最后由定时器更新事件生效，不等同于 CPU 写入时刻。
 
-测试目标隔离：disabled模式也主动拉低PB10，DisableOutputs另清功率CCER；SetOutputsEnabled编译后只走关断。ISR入口只读守卫在例行关断前检查MOE/CCER/EN/六路GPIO，异常锁OUTPUT_GUARD并关断；任务复查。当前MX_TIM1_Init调用点被隔离，HAL_TIM_MspPostInit函数本体仍保留普通目标的AF代码。寄存器保证不等于物理驱动验证。
+`CommitDuty` 在初始化写中性值。TIM1 拍首由 BeginCycle 处理退出，采样故障由 Disarm 退控，RunFast 给出对齐、闭环或中性值，EndCycle 处理末端否决。NULL 不写。命令若在计算中途到期，先撤使能，再写中性值覆盖本拍结果。命令口可提前关断，正常使能仅由 FastISR 末端复核后请求。
+
+### 保护判断入口
+
+| 新增哪类判断 | 放在哪里 | 如何处理 |
+| --- | --- | --- |
+| 是否允许启动 | Axis 准入和命令口 | 拒绝未就绪的请求。待机、零偏尚未完成不锁存故障 |
+| 运行中的采样故障 | [app_runtime.c](../App/Application/app_runtime.c) 的 `CheckRunProtection` | 已使能或有命令许可时，在 ADC 处理后、RunFast 前按位合并原因。已有输出时旋变失效仍在命令处理前立即关断 |
+| 硬件使能异常 | [board_safety.c](../App/Board/board_safety.c) 的 `BoardSafety_OutputGuardOK` | TIM1 入口先读再关，回读异常锁存 `BOARD_FAULT_OUTPUT_GUARD`。紧急故障可直接调用 `BoardSafety_LatchFault` |
+
+新增运行保护时，在 [board_safety.h](../App/Board/board_safety.h) 分配故障位，在 `CheckRunProtection` 合并该位，复用现有的关断、撤命令和退控路径。用 [axis_runtime_host.c](../tests/axis_runtime_host.c) 测正常、触发和撤销。只有 `current != NULL` 时才可读本拍相电流（A）和母线电压（V）。缺帧和零偏期间都可能为空，用 `sample_ok` 区分。当前未启用过压或过流判定。要求待机也生效的保护应另核对执行时点。
+
+普通版对照上次软件使能状态检查 EN 输出模式和 ODR。PWM 准备前 EN 必须关，HAL 可暂置 MOE。准备完成后还核对 MOE，待机可保留 CCER 和 AF。禁输出目标始终要求 MOE、功率 CCER、EN 和六路 GPIO 保持关断状态，保留 CH4。寄存器回读无法证明实际引脚和功率级状态。
 
 | 清除 / 恢复对象 | 当前规则与位置 |
 | --- | --- |
@@ -343,18 +357,18 @@ TIM1 每拍只调用一次 `CurrentSense_TryReadRaw`。普通目标在旋变和�
 
 ## 构建与内存
 
-009.08 普通版 / Bench 的 TIM1_UP_IRQHandler 静态调用深度为 272 / 264 B。appTask 为 216 / 232 B，axisTask 为 184 / 120 B，canTask 为 120 / 340 B。静态调用图不计未解析的回调、中断嵌套和上下文保存。按 heap_4 的 8 B 对齐、每栈及 TCB 各 8 B 头、TCB 92 B、末端 8 B 估算，结合两版 ucHeap 的首尾对齐，仅扣业务任务后堆约余 4776 / 4776 B。普通版新增 CAN 任务本身占用 4208 B。实际水位查看 app_heap_min_free_bytes 和各任务的栈余量。
+009.09 普通版 / Bench 的 TIM1_UP_IRQHandler 静态调用深度为 272 / 264 B。appTask 为 216 / 232 B，axisTask 为 184 / 120 B，canTask 为 120 / 340 B。静态调用图不计未解析的回调、中断嵌套和上下文保存。按 heap_4 的 8 B 对齐、每栈及 TCB 各 8 B 头、TCB 92 B、末端 8 B 估算，结合两版 ucHeap 的首尾对齐，仅扣业务任务后堆约余 4776 / 4776 B。普通版新增 CAN 任务本身占用 4208 B。实际水位查看 app_heap_min_free_bytes 和各任务的栈余量。
 
 | 项目 | 当前事实与依据 |
 | --- | --- |
 | 工具链 / 语言 | ARMCC 5.06 update 7 build 960，C99 + GNU 扩展；每个目标工程71个`.c`、1个`.s`、0 C++；不从扩展名或 AC6 遗留选项推断语言标准 |
 | ABI / 优化 | 实际对象参数 `--cpu Cortex-M7.fp.dp --c99 --gnu -O0 --debug --split_sections`；VFP 硬浮点参数 ABI，MicroLIB；依据 uvprojx、对象属性与 003 记录 |
-| Flash | `0x08000000`、128 KiB，仅一个128 KiB擦除扇区；当前普通/测试目标map的实际ROM为61900/69636 B（60.45/68.00 KiB）。不能在程序尾部安排独立擦除参数区；器件头文件`stm32h750xx.h FLASH_SECTOR_TOTAL/SIZE`与RM0433一致 |
+| Flash | `0x08000000`、128 KiB，仅一个128 KiB擦除扇区；当前普通/测试目标map的实际ROM为62044/69664 B（60.59/68.03 KiB）。不能在程序尾部安排独立擦除参数区；器件头文件`stm32h750xx.h FLASH_SECTOR_TOTAL/SIZE`与RM0433一致 |
 | RAM | DTCM `0x20000000`、128 KiB，当前两个目标使用0 B；AXI SRAM `0x24000000`、512 KiB，普通/测试目标RW+ZI为25784/26080 B，已含静态ucHeap及MSP；依据两目标实际sct/map |
-| RTOS heap / 业务任务 | `ucHeap`仍为16384 B，实际地址见[009.08 两目标 map](validation/009-foc-layers.txt)；普通版和 Bench 的业务栈各合计 11264 B，运行时连同 TCB 从此堆分配，不能再计一次静态 RAM |
-| 中断栈 / 内核任务 | MSP仍4096 B，实际地址见[009.08 两目标 map](validation/009-foc-layers.txt)；Idle/Timer 静态栈 512/1024 B、TCB 各 92 B；启动 C 库堆配置 512 B 但已被链接剔除 |
+| RTOS heap / 业务任务 | `ucHeap`仍为16384 B，实际地址见[009.09 两目标 map](validation/009-foc-layers.txt)；普通版和 Bench 的业务栈各合计 11264 B，运行时连同 TCB 从此堆分配，不能再计一次静态 RAM |
+| 中断栈 / 内核任务 | MSP仍4096 B，实际地址见[009.09 两目标 map](validation/009-foc-layers.txt)；Idle/Timer 静态栈 512/1024 B、TCB 各 92 B；启动 C 库堆配置 512 B 但已被链接剔除 |
 
-项目依据 [FOC_T.uvprojx](../MDK-ARM/FOC_T.uvprojx) `uAC6=0/useUlib/uC99/uGnu`；scatter 由 uVision 生成（`useFile=0`），实际 `.lnp` 引用 `MDK-ARM/FOC_T/FOC_T.sct`。本轮指纹与 map 见 [009.08 构建记录](validation/009-foc-layers.txt)，历史资源见[008构建记录](validation/008-can-query-20261116.txt)，005原map摘录留作历史；可复现全量/增量及独立策略检查命令见 [003 第4节](specs/003-c-port-architecture.md#4-构建语言标准与内存审查快照2026-11-06)。静态容量足够不等于最坏运行栈已经安全。
+项目依据 [FOC_T.uvprojx](../MDK-ARM/FOC_T.uvprojx) `uAC6=0/useUlib/uC99/uGnu`；scatter 由 uVision 生成（`useFile=0`），实际 `.lnp` 引用 `MDK-ARM/FOC_T/FOC_T.sct`。本轮指纹与 map 见 [009.09 构建记录](validation/009-foc-layers.txt)，历史资源见[008构建记录](validation/008-can-query-20261116.txt)，005原map摘录留作历史；可复现全量/增量及独立策略检查命令见 [003 第4节](specs/003-c-port-architecture.md#4-构建语言标准与内存审查快照2026-11-06)。静态容量足够不等于最坏运行栈已经安全。
 
 008.03在2026-11-17存储审查时的旧map摘录见[003原始记录](validation/003-architecture-build.txt)；历史 008.17 资源及指纹见[008 验证记录](validation/008-can-query-20261116.txt)。用户已确认新板仍为STM32H750并增加W25Q32JV（32 Mbit＝4 MiB）和保护相关运放；这是新板硬件信息，不是现有固件能力。当前IOC未配置QSPI，工程没有外Flash存储/启动实现，链接仍全部使用内部Flash/AXI RAM。新板分区、启动与掉电方案统一见[003第10节](specs/003-c-port-architecture.md#10-新板存储与程序执行规划2026-11-17拟议未实施)，尚未实施/板测；新增运放也不等于硬件关断路径已通过。
 

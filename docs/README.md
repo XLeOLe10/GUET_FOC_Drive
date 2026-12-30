@@ -1,6 +1,6 @@
 # FOC_T 项目入口
 
-当前为 [009.08 FOC 相电流输入](specs/009-foc-layers.md)。Runtime 只向 FOC 传递本拍 U、V 相电流。普通版和 Bench 共用接口，采样时点不变。两目标构建和主机回归通过，未板测。[验证记录](validation/009-foc-layers.txt)
+当前为 [009.09 PWM 权限与运行保护](specs/009-foc-layers.md)。普通版新增 EN/MOE 回读，Bench 仍禁输出。两目标构建、主机回归和逐拍对比通过，未板测。新增故障先看[保护判断入口](ARCHITECTURE.md#保护判断入口)。[验证记录](validation/009-foc-layers.txt)
 
 [006.06 Axis 选择控制操作](specs/006-axis-run-phase.md)。Axis 决定操作准入、控制模式和结束结果，Runtime 调度并复核硬件许可。显式标定后回 IDLE，需新 START 才能闭环。主机对比 240925 拍结果一致，未板测。[验证记录](validation/006-axis-run-phase-20261110.txt)
 
@@ -18,7 +18,7 @@
 
 ## 当前版本与最新变化
 
-- 本轮基线 `Drive_V1 / main / ea650fb`。无母线示波器和 A6–A8 诊断留在独立的 `FOC_test` 分支。旧版本号沿用原工程记录。
+- 本轮基线 `Drive_V1 / refactor/adc-read / f104ef3`。无母线示波器和 A6–A8 诊断留在独立的 `FOC_test` 分支。旧版本号沿用原工程记录。
 - 同一工程两个Keil目标、独立产物：普通FOC_T保持未确认配置；FOC_T_CommandBench使用合成测试范围并强制禁功率输出。
 - 历史 006.01 两目标增量均0错误0警告，只重编open_foc/app_runtime；新增阶段接口不授予许可，TIM1/board_safety权威保留。005的遥测格式化与Idle栈统计继续保留。
 - 历史 006.01 实际Core203＋FOC407断言通过；[新证据](validation/006-axis-run-phase-20261110.txt)已追加四项[截图](validation/006-axis-run-phase-20261110-watch.png)：stage=100、aligning/fault/output均0，只支持禁输出待机/演练的有限观察。

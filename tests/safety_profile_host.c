@@ -81,7 +81,7 @@ static void TestRefusedEnableAndInit(void)
     AssertOutputMode(GPIOB,10U);
     CHECK((host_gpio_clocks & 2U) != 0U);
     CHECK(host_dsb_count != 0U);
-    CHECK(BoardSafety_PowerOutputsAreDisabled() == 0U);
+    CHECK(BoardSafety_OutputGuardOK(0U) == 0U);
 
     /* Set the readback fixture independently; BSRR is tested as a write request. */
     GPIOA->ODR=0U;GPIOB->ODR=0U;GPIOE->ODR=0U;
@@ -94,7 +94,7 @@ static void TestRefusedEnableAndInit(void)
     AssertOutputMode(GPIOA,8U);AssertOutputMode(GPIOA,9U);AssertOutputMode(GPIOA,10U);
     AssertOutputMode(GPIOB,1U);AssertOutputMode(GPIOB,10U);
     AssertOutputMode(GPIOE,8U);AssertOutputMode(GPIOE,10U);
-    CHECK(BoardSafety_PowerOutputsAreDisabled() == 1U);
+    CHECK(BoardSafety_OutputGuardOK(0U) == 1U);
 }
 
 static void TestReadbackFaults(void)
@@ -104,33 +104,33 @@ static void TestReadbackFaults(void)
     GPIO_TypeDef *ports[]={GPIOA,GPIOA,GPIOA,GPIOB,GPIOE,GPIOE,GPIOB};
     const uint32_t pins[]={8U,9U,10U,1U,8U,10U,10U};
     unsigned i;
-    CHECK(BoardSafety_PowerOutputsAreDisabled() == 1U);
+    CHECK(BoardSafety_OutputGuardOK(0U) == 1U);
     SET_BIT(TIM1->BDTR,TIM_BDTR_MOE);
-    CHECK(BoardSafety_PowerOutputsAreDisabled() == 0U);
+    CHECK(BoardSafety_OutputGuardOK(0U) == 0U);
     CHECK((TIM1->BDTR & TIM_BDTR_MOE) != 0U); /* Guard must not repair first. */
     CLEAR_BIT(TIM1->BDTR,TIM_BDTR_MOE);
     for(i=0U;i<6U;++i) {
         SET_BIT(TIM1->CCER,enables[i]);
-        CHECK(BoardSafety_PowerOutputsAreDisabled() == 0U);
+        CHECK(BoardSafety_OutputGuardOK(0U) == 0U);
         CHECK((TIM1->CCER & enables[i]) != 0U);
         CLEAR_BIT(TIM1->CCER,enables[i]);
     }
     for(i=0U;i<7U;++i) {
         uint32_t saved=ports[i]->MODER;
         MODIFY_REG(ports[i]->MODER,3U<<(pins[i]*2U),2U<<(pins[i]*2U));
-        CHECK(BoardSafety_PowerOutputsAreDisabled() == 0U);
+        CHECK(BoardSafety_OutputGuardOK(0U) == 0U);
         CHECK(ports[i]->MODER != saved);
         ports[i]->MODER=saved;
         SET_BIT(ports[i]->ODR,1U<<pins[i]);
-        CHECK(BoardSafety_PowerOutputsAreDisabled() == 0U);
+        CHECK(BoardSafety_OutputGuardOK(0U) == 0U);
         CHECK((ports[i]->ODR & (1U<<pins[i])) != 0U);
         CLEAR_BIT(ports[i]->ODR,1U<<pins[i]);
     }
     board_output_enabled=1U;
-    CHECK(BoardSafety_PowerOutputsAreDisabled() == 0U);
+    CHECK(BoardSafety_OutputGuardOK(0U) == 0U);
     board_output_enabled=0U;
     CHECK((TIM1->CCER & TIM_CCER_CC4E) != 0U);
-    CHECK(BoardSafety_PowerOutputsAreDisabled() == 1U);
+    CHECK(BoardSafety_OutputGuardOK(0U) == 1U);
 }
 
 static void TestFaultOrderAndMaskRestore(void)

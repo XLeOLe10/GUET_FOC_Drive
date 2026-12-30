@@ -44,7 +44,11 @@ __attribute__((noreturn)) void BoardSafety_Fatal(uint32_t reason);
 #else
 void BoardSafety_Fatal(uint32_t reason);
 #endif
-#if AXIS_COMMAND_BENCH_ENABLE
-uint32_t BoardSafety_PowerOutputsAreDisabled(void);
-#endif
+/* Runtime, at TIM1 entry before any routine disable. pwm_prepared is the
+ * current 0/1 task publication. Check the previous output state against
+ * EN mode/ODR and, once prepared, MOE. Disabled builds always require full
+ * shutdown. Register consistency does not measure the physical output.
+ * Return 1 for consistent registers, 0 to request an OUTPUT_GUARD fault.
+ * Read-only GPIO/TIM1 and Board state. No writes, waits or permission. */
+uint32_t BoardSafety_OutputGuardOK(uint8_t pwm_prepared);
 #endif

@@ -117,10 +117,24 @@ void BoardSafety_Fatal(uint32_t reason)
     }
 }
 
-
-#if AXIS_COMMAND_BENCH_ENABLE
-uint32_t BoardSafety_PowerOutputsAreDisabled(void)
+uint32_t BoardSafety_OutputGuardOK(uint8_t pwm_prepared)
 {
+#if (BOARD_POWER_STAGE_MODE == BOARD_POWER_STAGE_GPIO_EN)
+    const uint8_t enabled = board_output_enabled;
+    const uint32_t en_shift = POSITION_VAL(BOARD_GATE_EN_PIN) * 2U;
+    const uint8_t gate_high = (uint8_t)((BOARD_GATE_EN_GPIO_PORT->ODR & BOARD_GATE_EN_PIN) != 0U);
+    const uint8_t gate_active = (BOARD_GATE_EN_ACTIVE_LEVEL == GPIO_PIN_SET) ? gate_high : !gate_high;
+    if (((BOARD_GATE_EN_GPIO_PORT->MODER >> en_shift) & 3U) != GPIO_MODE_OUTPUT_PP)
+        return 0U;
+    if (gate_active != enabled) return 0U;
+
+    /* HAL can set MOE while the task prepares CH1-3 with EN held off.
+     * Once prepared, CCER and pin AF may stay configured even at idle. */
+    if (!pwm_prepared) return (enabled == 0U);
+    const uint8_t moe = (uint8_t)((TIM1->BDTR & TIM_BDTR_MOE) != 0U);
+    return (moe == enabled);
+#else
+    (void)pwm_prepared;
     /* Register readback of this fixed board, not an external power measurement.
      * No writes: a broken guard must fail the bench, not be hidden by repair. */
     const uint32_t a_mask = (3UL << 16U) | (3UL << 18U) | (3UL << 20U);
@@ -138,5 +152,5 @@ uint32_t BoardSafety_PowerOutputsAreDisabled(void)
         ((GPIOA->ODR & (GPIO_PIN_8 | GPIO_PIN_9 | GPIO_PIN_10)) == 0U) &&
         ((GPIOB->ODR & GPIO_PIN_1) == 0U) &&
         ((GPIOE->ODR & (GPIO_PIN_8 | GPIO_PIN_10)) == 0U);
-}
 #endif
+}

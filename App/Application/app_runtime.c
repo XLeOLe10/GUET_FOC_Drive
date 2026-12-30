@@ -671,6 +671,24 @@ void AppRuntime_AxisStep(void)
     }
 }
 
+/* FastISR only after the ADC slot, while enabled or holding a command.
+ * Both flags describe this tick (0 invalid, 1 valid). Borrow phase currents
+ * [A] and bus [V] for this call only. NULL during offset capture or a miss.
+ * Return combined BOARD_FAULT_* bits, zero for no trip. No shared state,
+ * output authority, hardware or RTOS access. The caller trips immediately. */
+static uint32_t CheckRunProtection(uint8_t rotor_ok, uint8_t sample_ok,
+                                   const CurrentFeedback *current)
+{
+    uint32_t reason = 0U;
+    if (rotor_ok == 0U) reason |= BOARD_FAULT_FEEDBACK;
+    if (sample_ok == 0U) reason |= BOARD_FAULT_ADC_FRAME;
+
+    /* Add validated voltage/current checks here only for non-NULL current.
+     * This board has no confirmed trip limits yet. */
+    (void)current;
+    return reason;
+}
+
 void AppRuntime_FastISR(void)
 {
     AD2S1210_FeedbackSnapshot snapshot;
@@ -708,11 +726,9 @@ void AppRuntime_FastISR(void)
     {
         return;
     }
-#if AXIS_COMMAND_BENCH_ENABLE
-    /* Read before any routine disable can conceal an unexpected output bit. */
-    if (BoardSafety_PowerOutputsAreDisabled() == 0U)
+    /* Read before a routine disable can hide an unexpected output bit. */
+    if (!BoardSafety_OutputGuardOK(power_pwm_prepared))
         BoardSafety_LatchFault(BOARD_FAULT_OUTPUT_GUARD);
-#endif
     if (board_fault_mask != 0U)
     {
         BoardSafety_DisableOutputs();
@@ -735,6 +751,7 @@ void AppRuntime_FastISR(void)
         app_feedback_invalid_count++;
     }
 
+    /* Already driving: do not wait for the command or ADC slot to trip. */
     if ((board_output_enabled != 0U) && (feedback_ok == 0U))
     {
         BoardSafety_LatchFault(BOARD_FAULT_FEEDBACK);
@@ -797,9 +814,7 @@ void AppRuntime_FastISR(void)
     }
     if ((board_output_enabled != 0U) || (command_permit != 0U))
     {
-        uint32_t reason = 0U;
-        if (feedback_ok == 0U) reason |= BOARD_FAULT_FEEDBACK;
-        if (sample_ok == 0U) reason |= BOARD_FAULT_ADC_FRAME;
+        const uint32_t reason = CheckRunProtection(feedback_ok, sample_ok, feedback);
         if (reason != 0U)
         {
 #if AXIS_COMMAND_BENCH_ENABLE && DRIVE_DIAGNOSTICS_ENABLE

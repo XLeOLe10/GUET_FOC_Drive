@@ -38,6 +38,7 @@ static HAL_StatusTypeDef Start(TIM_HandleTypeDef *timer, char step, uint32_t bit
         TIM1->CCER |= bit;
         TIM1->BDTR |= TIM_BDTR_MOE;
 #ifdef BOARD_PWM_RUNTIME_TEST
+        CHECK(BoardSafety_OutputGuardOK(power_pwm_prepared)); /* HAL may set MOE first. */
         /* Model an IRQ just after the selected HAL channel write. Later
          * HAL calls can set output bits again before control returns. */
         CHECK(!host_primask && !power_pwm_prepared);
@@ -131,6 +132,7 @@ static void RecordCriticalCycles(uint32_t started)
 int main(void)
 {
     RCC->APB2ENR = RCC_APB2ENR_TIM1EN;
+    BoardSafety_DisableOutputs();
     for (interrupt_at = 0U; interrupt_at <= 6U; ++interrupt_at) {
         expected = "1a2b3cABE";
         starts = measured = latched = host_dmb_count = 0U;
@@ -144,6 +146,29 @@ int main(void)
         if (interrupt_at == 0U) {
             CHECK(power_pwm_prepared && !latched && board_fault_mask == 0U);
             CHECK(TIM1->CCER == (0x555U | TIM_CCER_CC4E));
+            CHECK(BoardSafety_OutputGuardOK(1U)); /* Prepared idle may keep CCER. */
+            /* BSRR writes do not update the mock ODR. Drive readback independently. */
+            GPIOB->ODR = GPIO_PIN_10;
+            CHECK(!BoardSafety_OutputGuardOK(0U) && !BoardSafety_OutputGuardOK(1U));
+            CHECK(GPIOB->ODR == GPIO_PIN_10);
+            GPIOB->ODR = 0U;
+            TIM1->BDTR = TIM_BDTR_MOE;
+            CHECK(BoardSafety_OutputGuardOK(0U) && !BoardSafety_OutputGuardOK(1U));
+            CHECK(TIM1->BDTR == TIM_BDTR_MOE);
+            TIM1->BDTR = 0U;
+            GPIOB->MODER = 0U;
+            CHECK(!BoardSafety_OutputGuardOK(1U));
+            BoardSafety_DisableOutputs();
+            host_primask = 1U;
+            BoardSafety_SetOutputsEnabled(1U);
+            CHECK(!BoardSafety_OutputGuardOK(1U)); /* Missing EN. */
+            GPIOB->ODR = GPIO_PIN_10;
+            CHECK(BoardSafety_OutputGuardOK(1U) && !BoardSafety_OutputGuardOK(0U));
+            TIM1->BDTR = 0U;
+            CHECK(!BoardSafety_OutputGuardOK(1U)); /* Lost MOE. */
+            BoardSafety_DisableOutputs();
+            GPIOB->ODR = 0U;
+            host_primask = 0U;
         } else {
             CHECK(!power_pwm_prepared && latched == 2U);
             CHECK(board_first_fault == BOARD_FAULT_ADC_FRAME);

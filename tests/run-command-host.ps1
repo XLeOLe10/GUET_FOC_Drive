@@ -25,9 +25,11 @@ try {
     $commit = [regex]::Match($runtime, '(?ms)^static void CommitDuty\([^\n]+\n\{.*?^\}')
     if (-not $commit.Success) { throw 'Runtime duty handoff not found' }
     Set-Content -Encoding Ascii -Path 'build/command-host/commit_duty_under_test.h' -Value $commit.Value
+    $protection = [regex]::Match($runtime, '(?ms)^static uint32_t CheckRunProtection\(.*?^\}')
+    if (-not $protection.Success) { throw 'Runtime protection check not found' }
     $isr = [regex]::Match($runtime, '(?ms)^void AppRuntime_FastISR\(void\)\r?\n\{.*?^\}')
     if (-not $isr.Success) { throw 'Runtime TIM1 body not found' }
-    Set-Content -Encoding Ascii -Path 'build/command-host/fast_isr_under_test.h' -Value $isr.Value
+    Set-Content -Encoding Ascii -Path 'build/command-host/fast_isr_under_test.h' -Value @($protection.Value, $isr.Value)
     $control = @('App/Algorithm/foc_method.c', 'App/Algorithm/foc_identify.c', 'App/Algorithm/current_feedback.c',
                  'App/Algorithm/foc_pi.c', 'App/Application/axis_state_machine.c', 'App/Application/axis_status.c',
                  'App/Application/axis_command_core.c', 'App/Common/Xmath.c')

@@ -658,12 +658,16 @@ def check_adc_runtime_order(repo, source):
     capture_at = source.index("CurrentSense_CaptureFault(", fault_start)
     gate = source[fault_start:capture_at]
     positions = [gate.index(text) for text in (
-        "if (sample_ok == 0U) reason |= BOARD_FAULT_ADC_FRAME;",
+        "reason = CheckRunProtection(feedback_ok, sample_ok, feedback);",
         "uint32_t capture_adc_fault =", "BoardSafety_LatchFault(reason);",
         "AxisCommandPort_CloseActive(AXIS_CMD_FAULT);", "command_permit = 0U;",
         "CommitDuty(AxisMachine_Disarm(CurrentFeedback_IsReady(), board_fault_mask));", "if (capture_adc_fault != 0U)")]
     assert positions == sorted(positions)
     assert re.search(r"capture_adc_fault\s*=.*?board_fault_mask == 0U.*?command_permit != 0U.*?sample_ok == 0U", gate, re.S)
+    protection = source.split("static uint32_t CheckRunProtection(", 1)[1].split("\n}", 1)[0]
+    assert "if (sample_ok == 0U) reason |= BOARD_FAULT_ADC_FRAME;" in protection
+    assert "if (rotor_ok == 0U) reason |= BOARD_FAULT_FEEDBACK;" in protection
+    assert not re.search(r"\b(?:Board\w+_|Axis\w+_|OpenFOC_)\w+\s*\(", protection)
     assert source.index("OpenFOC_SetPhaseCurrent(") < fault_start
     safety = (repo / "App/Board/board_safety.c").read_text(encoding="utf-8")
     latch = safety.split("void BoardSafety_LatchFault(uint32_t reason)", 1)[1].split("\n}", 1)[0]
@@ -689,6 +693,15 @@ def check_board_boundaries(repo, source):
         includes = set(re.findall(r'^\s*#\s*include\s*[<"](?:[^">]*/)?([^">/]+)[">]', code, re.M))
         if path.is_relative_to(app / "Board"):
             assert not includes & upper, (path, includes & upper)
+            if path.suffix == ".c":
+                # No Board helper may become a second enable or duty caller.
+                for writer, owner in (("BoardPWM_WriteDuty", "board_pwm.c"),
+                                      ("BoardSafety_SetOutputsEnabled", "board_safety.c")):
+                    assert len(re.findall(r"\b" + writer + r"\s*\(", code)) == int(path.name == owner), path
+                if path.name != "board_pwm.c":
+                    assert not re.search(r"__HAL_TIM_SET_COMPARE|->CCR[123]\b|HAL_TIM(?:Ex)?_PWMN?_Start", code), path
+                if path.name != "board_safety.c":
+                    assert not re.search(r"TIM_BDTR_MOE|BOARD_GATE_EN_PIN|__HAL_TIM_MOE_ENABLE", code), path
             continue
         assert not peripheral.search(code), path
         if path.is_relative_to(app / "Algorithm"):
@@ -1656,10 +1669,12 @@ def check_early_adc_order(source):
     mutation or hardware access. Return the pass summary or raise on drift."""
     fast = source.split("void AppRuntime_FastISR(void)", 1)[1]
     order = [fast.index(text) for text in (
-        "BoardSafety_PowerOutputsAreDisabled()", "BoardSafety_DisableOutputs();",
+        "BoardSafety_OutputGuardOK(power_pwm_prepared)", "BoardSafety_LatchFault(BOARD_FAULT_OUTPUT_GUARD);",
+        "BoardSafety_DisableOutputs();",
         "/* ADC EARLY READ BEGIN", "AD2S1210_GetSnapshot(&snapshot);",
-        "AxisCommandPort_BeginCycle(", "OpenFOC_SetRotorFeedback(", "AxisMachine_RunSlow();",
-        "/* ADC RAW PROCESS BEGIN", "if (sample_ok == 0U) reason |= BOARD_FAULT_ADC_FRAME;")]
+        "BoardSafety_LatchFault(BOARD_FAULT_FEEDBACK);", "AxisCommandPort_BeginCycle(",
+        "OpenFOC_SetRotorFeedback(", "AxisMachine_RunSlow();",
+        "/* ADC RAW PROCESS BEGIN", "CheckRunProtection(feedback_ok, sample_ok, feedback);")]
     assert order == sorted(order)
     # Admission, execution mode and completion reason must stay inside Axis.
     assert not any(token in fast for token in (
