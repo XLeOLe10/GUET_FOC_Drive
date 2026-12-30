@@ -1139,3 +1139,82 @@ Total ROM Size (Code + RO Data + RW Data) 69664 ( 68.03kB)
 fb84b0762b38b1b8123b06463759eb7cf19f75671ecf03d5af1e2b710db740a1 FOC_T_CommandBench.hex
 3ba96d776feb1315731eb18e5035809ec92eb0d9326d8ef82811ae3e54727ea5 FOC_T_CommandBench.axf
 e3e2970f845fbba797e9b84e460083dbd5f79d6a64d69c92a8059d2871d2698e FOC_T_CommandBench.map
+
+=== 009.10  TIM1 快环分步执行与架构复查  2026-12-30 ===
+基线 6ea5cec3edafbfdb05071365dcf912b3ba1b2cc2
+输入为基线加以下工作区差异，SHA-256 按文件原始字节计算。原有 Keil 两份本地编辑不参与构建。
+d4e175b7020e096d7faa6a5cf131212c2d5c4463f5b704514306fd3192669dfa App/Application/app_runtime.c
+4b58463414e21b65754815078f2d7ee2aeeee054c712c01c851d190d0f85677e App/Application/app_runtime.h
+1f4125c446c6ba20a34a56c98ac5a55b0b52ba13efba03037b3b9536c0d817ca tests/axis_runtime_host.c
+210c84acdd9be06d450ee1e303c571cd300d0fb1617f123dc2c64feaee273a36 tests/run-command-host.ps1
+c3d5adc18a4962d5c69a645ece27dce84102bd190985c4a2fa6d82aa494d4db4 tests/run_runtime_boot_host.py
+源码 PASS。检查 App 内部直接包含关系和 CubeMX 任务入口，调用图只覆盖链接器可解析的边。
+PASS direct App includes, 49 files, 28 headers, no include cycles. No upper-layer App headers in Board. Algorithm permits motor_config.h.
+PASS no App task creation found, three osThreadNew calls in Core. Core and FOC_T.ioc unchanged since main.
+编译期 PASS。ARMCC --cpu Cortex-M7.fp.dp --gnu --c99 -c。算法独立编译 5 个 C 文件，两目标各编译 axis_status_compile_checks 和 rtos_policy_compile_checks。
+主机 PASS。Windows + Cygwin GCC，build/009-10-runtime/ 存本地记录。旧 Cygwin 打印 FAST_CWD 和路径提示。
+runtime PASS: Board peripheral boundary, PWM submission, trigger publication and normal enable owner
+runtime PASS: 811 Bench task creation, startup, release and wait assertions (generated init and entries)
+runtime PASS: 175 normal task creation, startup, release and wait assertions (generated init and entries)
+runtime PASS: 138434 Bench early-ADC processing assertions (actual runtime/feedback/TryReadRaw and math)
+runtime PASS: 132327 normal late-ADC processing assertions (actual runtime/feedback/TryReadRaw and math)
+runtime PASS: 144539 Bench early-ADC processing assertions (actual runtime/feedback/TryReadRaw and math)
+runtime PASS: 138432 normal late-ADC processing assertions (actual runtime/feedback/TryReadRaw and math)
+command PASS: 710823 FastISR assertions, synthetic HOST inputs only
+command HOST command and FOC integration suites PASS
+run-can-host.ps1 CAN protocol HOST PASS: 135945 assertions
+run-can-service-host.ps1 CAN service HOST: 216 scenarios PASS
+run_command_bench_host.py PASS: bench/port/safety suites + 9 profile cases; no hardware operation
+run_idle_hook_host.py PASS: bench idle hook, 162 checks, 11 actual hook scans
+run_idle_hook_host.py PASS: bench deferred scheduled telemetry, 72 checks, 4 UART calls, 3 successful, 12 dropped
+run_telemetry_format_host.py PASS: 9886809 assertions; 200005 independent snprintf comparisons; all capacity guards and failure buffers intact.
+injection PASS 5 normal guard injections; output off, latch, CH4 retained, no restart.
+等待批准时丢旋变反馈撤销请求，已使能时锁存关断。两种情况恢复后均无自动启动。
+普通版 8 场景各组 240925 拍。沿用 f104ef3 主机激励，分别运行 6ea5cec 与本轮固件逻辑，字节比较占空比、使能与关断顺序、状态、命令、故障、转速及 ADC 计数。
+traces 固定输入，phase_traces 变化输入，safety_traces 变化输入及真实 board_safety.c 配合寄存器模型。
+traces PASS 22165937 bytes 655702545fa9ad3b6b2bc0f73d9a2fab799691c7ae74f804fab5b23f1a2aede5
+phase_traces PASS 22165937 bytes 6a4eb011800459a439bdb09544d830ce1727a5b5ba2d59f416999b1c3dba1e52
+safety_traces PASS 26743961 bytes bf0db792a4362656fa77f17a20059e8ec3c42dabba7f59411fd3047a1298c7bd
+禁输出 Bench 9 场景各 55620 拍。诊断关/开分别比较输出、反馈读取、命令、故障和模拟寄存器记录。
+Bench diag=0 PASS 5059658 bytes 72a48d201d0489f8df81835c051a8fa96c343e6eeffb9ddd15db6ac923cb7a74
+Bench diag=1 PASS 5059660 bytes 91f2a3cb472a85b614b130db53b44431a0a33902e996a23c6fa756927d944398
+内部顺序有意变化。Bench 每组 361 拍保护检查早于相电流提交，1 拍活动缺帧先关断再置电流无效。故障已锁存时另有 159 拍虽取得有效样本也传 NULL。
+构建 PASS。git archive 基线后仅覆盖 app_runtime.c/.h。UV4 -r MDK-ARM/FOC_T.uvprojx -t <target> -j0，ARMCC 5.06 update 7 build 960。以下依赖检查取 axis_state_machine / open_foc / foc_method / foc_identify / app_runtime。栈深单位 B。
+FOC_T 212 tracked source/header/ioc files match. 71 C + 1 ASM. 0 errors, 0 warnings.
+ARMCC .d PASS: only app_runtime of the five inspected modules includes both ADC headers.
+105 symbols reachable from TIM1. Single duty and enable owners. No recursion or RTOS calls on resolved edges.
+TIM1_UP_IRQHandler=240 AppRuntime_FastISR=208 StartAppTask=216 StartAxisTask=184 StartCanTask=120 prvIdleTask=104 prvTimerTask=280
+Idle_Stack 0x24000e5c Data 512 cmsis_os2.o(.bss)
+Timer_Stack 0x240010b8 Data 1024 cmsis_os2.o(.bss)
+ucHeap 0x240014b8 Data 16384 heap_4.o(.bss)
+STACK 0x240054b8 Section 4096 startup_stm32h750xx.o(STACK)
+__initial_sp 0x240064b8 Data 0 startup_stm32h750xx.o(STACK)
+Load Region LR_IROM1 (Base: 0x08000000, Size: 0x0000f568, Max: 0x00020000, ABSOLUTE, COMPRESSED[0x0000f2f0])
+Execution Region ER_IROM1 (Exec base: 0x08000000, Load base: 0x08000000, Size: 0x0000f288, Max: 0x00020000, ABSOLUTE)
+Execution Region RW_IRAM1 (Exec base: 0x20000000, Load base: 0x0800f288, Size: 0x00000000, Max: 0x00020000, ABSOLUTE)
+Execution Region RW_IRAM2 (Exec base: 0x24000000, Load base: 0x0800f288, Size: 0x000064b8, Max: 0x00080000, ABSOLUTE, COMPRESSED[0x00000068])
+Total RW Size (RW Data + ZI Data) 25784 ( 25.18kB)
+Total ROM Size (Code + RO Data + RW Data) 62192 ( 60.73kB)
+ff92478b360639478abef66fc214bf5d465e8bf72d8350ff723a3105b2e63ba9 FOC_T.hex
+174e234fa7c4dea3c0a78f3328a35f743f910342f3e3eb6bc49375b79488b984 FOC_T.axf
+0ee5e3168d6e273502503982832ff02762dc30185d10514ef3630f8d9eb40282 FOC_T.map
+FOC_T_CommandBench 212 tracked source/header/ioc files match. 71 C + 1 ASM. 0 errors, 0 warnings.
+ARMCC .d PASS: only app_runtime of the five inspected modules includes both ADC headers.
+112 symbols reachable from TIM1. Single duty and enable owners. No recursion or RTOS calls on resolved edges.
+TIM1_UP_IRQHandler=264 AppRuntime_FastISR=232 StartAppTask=232 StartAxisTask=120 StartCanTask=340 prvIdleTask=176 prvTimerTask=280
+Idle_Stack 0x24000f84 Data 512 cmsis_os2.o(.bss)
+Timer_Stack 0x240011e0 Data 1024 cmsis_os2.o(.bss)
+ucHeap 0x240015e0 Data 16384 heap_4.o(.bss)
+STACK 0x240055e0 Section 4096 startup_stm32h750xx.o(STACK)
+__initial_sp 0x240065e0 Data 0 startup_stm32h750xx.o(STACK)
+Load Region LR_IROM1 (Base: 0x08000000, Size: 0x00011360, Max: 0x00020000, ABSOLUTE, COMPRESSED[0x000110a4])
+Execution Region ER_IROM1 (Exec base: 0x08000000, Load base: 0x08000000, Size: 0x00011034, Max: 0x00020000, ABSOLUTE)
+Execution Region RW_IRAM1 (Exec base: 0x20000000, Load base: 0x08011034, Size: 0x00000000, Max: 0x00020000, ABSOLUTE)
+Execution Region RW_IRAM2 (Exec base: 0x24000000, Load base: 0x08011034, Size: 0x000065e0, Max: 0x00080000, ABSOLUTE, COMPRESSED[0x00000070])
+Total RW Size (RW Data + ZI Data) 26080 ( 25.47kB)
+Total ROM Size (Code + RO Data + RW Data) 69796 ( 68.16kB)
+b1cd57d1c3c23e55e011ceab1f70e4bb16df1883c88b499ee4789f6cbcd86701 FOC_T_CommandBench.hex
+5a9a1c748242062d609643759f02876aa933c42390cc918e2b56e4ca30378385 FOC_T_CommandBench.axf
+70ac0c2de22a38b443aae8da579b5d62b5153c778924865f71499f471c69e6fe FOC_T_CommandBench.map
+ROM 分别 +148/+132 B，RW+ZI 不变。TIM1 静态栈深普通版 272→240 B，Bench 264 B 不变。未计未解析回调、嵌套和硬件压栈。
+板测 NOT_RUN。未下载、未通电。主机模拟不验证 ADC 边沿、TIM1 最坏耗时、物理 EN/MOE 及功率级关断。未设置过压过流阈值。

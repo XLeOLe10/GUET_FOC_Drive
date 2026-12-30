@@ -1,6 +1,6 @@
 # FOC_T 项目入口
 
-当前为 [009.09 PWM 权限与运行保护](specs/009-foc-layers.md)。普通版新增 EN/MOE 回读，Bench 仍禁输出。两目标构建、主机回归和逐拍对比通过，未板测。新增故障先看[保护判断入口](ARCHITECTURE.md#保护判断入口)。[验证记录](validation/009-foc-layers.txt)
+当前为 [009.10 软件架构第一版](specs/009-foc-layers.md)。从 [TIM1 快环入口](ARCHITECTURE.md#tim1-快环入口) 看一拍怎样执行，新增故障先看[保护判断入口](ARCHITECTURE.md#保护判断入口)。普通版和禁输出 Bench 的构建、主机回归及逐拍输出对比通过。未板测，仍需实测最坏耗时和关断时序。[验证记录](validation/009-foc-layers.txt)
 
 [006.06 Axis 选择控制操作](specs/006-axis-run-phase.md)。Axis 决定操作准入、控制模式和结束结果，Runtime 调度并复核硬件许可。显式标定后回 IDLE，需新 START 才能闭环。主机对比 240925 拍结果一致，未板测。[验证记录](validation/006-axis-run-phase-20261110.txt)
 

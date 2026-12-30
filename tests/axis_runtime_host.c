@@ -108,7 +108,19 @@ uint8_t CurrentSense_TryReadRaw(CurrentRaw *raw)
 }
 
 #include "commit_duty_under_test.h"
+/* Host ISR observer only. Each sample is borrowed for the call, in A.
+ * A latched fault must invalidate even a fresh sample. Fail immediately
+ * on a violation, otherwise forward unchanged to the real FOC. No I/O. */
+static void ObservePhaseCurrent(const FOC_PhaseCurrent *sample)
+{
+    if (board_fault_mask != 0U) CHECK(sample == NULL && !board_output_enabled);
+    if (final_tick && scenario == ADC_MISS)
+        CHECK((board_fault_mask & BOARD_FAULT_ADC_FRAME) && !command_core.active_valid);
+    OpenFOC_SetPhaseCurrent(sample);
+}
+#define OpenFOC_SetPhaseCurrent ObservePhaseCurrent
 #include "fast_isr_under_test.h"
+#undef OpenFOC_SetPhaseCurrent
 
 /* Host scenario driver only. Submit opens a 2 s software lease for the given
  * opcode. Tick executes one real ISR body, then advances simulated ms. Each
@@ -138,7 +150,10 @@ static void Tick(void)
     if (++ticks % FOC_SPEED_DIVIDER == 0U) now_ms++;
 }
 
-static void PrepareCalibration(void)
+/* Test setup only. No arguments or return. Reset the simulated normal
+ * target, feed ADC frames and submit an alignment request. Advance only
+ * fixture state, fail on any unexpected output, never touch hardware. */
+static void RequestCalibration(void)
 {
     const AxisCommandLimits fixture = {1U, 1000.0f, 4.0f, 4000U};
     ticks = adc_checks = adc_reads = snapshots = 0U;
@@ -174,6 +189,12 @@ static void PrepareCalibration(void)
     Submit(AXIS_CMD_CALIBRATE_ELECTRICAL);
     Tick();
     CHECK(!board_output_enabled && command_core.receipt.result == AXIS_CMD_APPLIED);
+}
+
+/* Same test setup, plus one task approval before the first drive tick. */
+static void PrepareCalibration(void)
+{
+    RequestCalibration();
     AxisMachine_TaskStep();
     CHECK(AxisMachine_State() == AXIS_STATE_ELECTRICAL_CALIBRATION);
 }
@@ -254,11 +275,22 @@ static void TestProtection(void)
 {
     const CurrentFeedback sample = { .ia = 0.0f };
     unsigned before;
-    CHECK(CheckRunProtection(1U, 1U, &sample) == 0U);
-    CHECK(CheckRunProtection(1U, 1U, NULL) == 0U); /* Offset frame, not a miss. */
-    CHECK(CheckRunProtection(1U, 0U, NULL) == BOARD_FAULT_ADC_FRAME);
-    CHECK(CheckRunProtection(0U, 1U, &sample) == BOARD_FAULT_FEEDBACK);
-    CHECK(CheckRunProtection(0U, 0U, NULL) == (BOARD_FAULT_FEEDBACK | BOARD_FAULT_ADC_FRAME));
+    CHECK(CheckRunProtection(1U, &sample) == 0U);
+    CHECK(CheckRunProtection(1U, NULL) == 0U); /* Offset frame, not a miss. */
+    CHECK(CheckRunProtection(0U, NULL) == BOARD_FAULT_ADC_FRAME);
+
+    /* Lost rotor while waiting for approval rejects this command. It must
+     * neither latch a drive fault nor start on its own after recovery. */
+    RequestCalibration();
+    CHECK(command_core.active_valid && !board_output_enabled);
+    rotor_invalid = 1U;
+    Tick();
+    rotor_invalid = 0U;
+    CHECK(command_core.result == AXIS_CMD_NOT_READY && !command_core.active_valid);
+    CHECK(!board_fault_mask && !enables && !axis_command_permit);
+    AxisMachine_TaskStep();
+    Tick();
+    CHECK(!board_output_enabled && AxisMachine_State() == AXIS_STATE_IDLE);
 
     PrepareCalibration();
     before = snapshots;

@@ -671,134 +671,143 @@ void AppRuntime_AxisStep(void)
     }
 }
 
-/* FastISR only after the ADC slot, while enabled or holding a command.
- * Both flags describe this tick (0 invalid, 1 valid). Borrow phase currents
- * [A] and bus [V] for this call only. NULL during offset capture or a miss.
- * Return combined BOARD_FAULT_* bits, zero for no trip. No shared state,
- * output authority, hardware or RTOS access. The caller trips immediately. */
-static uint32_t CheckRunProtection(uint8_t rotor_ok, uint8_t sample_ok,
-                                   const CurrentFeedback *current)
-{
-    uint32_t reason = 0U;
-    if (rotor_ok == 0U) reason |= BOARD_FAULT_FEEDBACK;
-    if (sample_ok == 0U) reason |= BOARD_FAULT_ADC_FRAME;
-
-    /* Add validated voltage/current checks here only for non-NULL current.
-     * This board has no confirmed trip limits yet. */
-    (void)current;
-    return reason;
-}
-
-void AppRuntime_FastISR(void)
-{
-    AD2S1210_FeedbackSnapshot snapshot;
-    AxisOutputDecision output;
-    uint8_t command_permit;
-    uint8_t was_enabled;
-    uint32_t started = DWT->CYCCNT;
+/* FAST TICK BEGIN */
+/* One TIM1 invocation owns this stack object. Each stage sets its fields
+ * before use. No pointer or command escapes, and no RTOS calls are allowed.
+ * Flags are 0/1. Only the selected ADC slot may write raw and sample_ok. */
+typedef struct {
+    AD2S1210_FeedbackSnapshot rotor;
     CurrentRaw raw;
-    uint32_t now_ms;
-    uint32_t now_cycles;
-    uint32_t saved;
-#if DRIVE_DIAGNOSTICS_ENABLE
-    uint32_t critical_started;
-#endif
-    uint32_t elapsed;
-    uint32_t status_inhibits = 0U;
-    uint8_t feedback_fresh;
-    uint8_t feedback_ok;
-    uint8_t sample_ok;
-    uint8_t allow;
+    uint32_t started, now_ms, now_cycles;
+    uint8_t feedback_fresh, feedback_ok;
+    uint8_t sample_ok, command_permit;
 #if AXIS_COMMAND_BENCH_ENABLE && DRIVE_DIAGNOSTICS_ENABLE
-    uint32_t previous_permit;
-    uint32_t epoch_before;
+    uint32_t previous_permit, epoch_before;
+    uint32_t ready_current, ready_lockout, ready_fault;
 #endif
-#if AXIS_COMMAND_BENCH_ENABLE
-    uint32_t ready_current;
-    uint32_t ready_lockout;
-    uint32_t ready_fault;
-#else
-    const AxisCommandFrame *command_frame;
-    uint8_t ready;
-#endif
+} FastTick;
 
-    if (runtime_started == 0U)
-    {
-        return;
-    }
-    /* Read before a routine disable can hide an unexpected output bit. */
+/* FastISR at entry, non-null tick. Check Board before any routine disable.
+ * Fill rotor (rad, rpm), age flags and time (ms, CPU cycles). Bench also
+ * takes the only ADC snapshot here. No return. Count bad feedback and
+ * latch an immediate shutdown on guard failure or lost feedback in drive. */
+static void ReadFastFeedback(FastTick *tick)
+{
     if (!BoardSafety_OutputGuardOK(power_pwm_prepared))
         BoardSafety_LatchFault(BOARD_FAULT_OUTPUT_GUARD);
     if (board_fault_mask != 0U)
-    {
         BoardSafety_DisableOutputs();
-    }
+
 #if AXIS_COMMAND_BENCH_ENABLE
     /* ADC EARLY READ BEGIN: tested from this production block on the host. */
-    /* Only this ISR iteration owns these codes. A miss is never retried later. */
-    sample_ok = CurrentSense_TryReadRaw(&raw);
+    tick->sample_ok = CurrentSense_TryReadRaw(&tick->raw);
     /* ADC EARLY READ END */
 #endif
-    AD2S1210_GetSnapshot(&snapshot);
-    now_ms = BoardIO_GetTickMs();
-    now_cycles = DWT->CYCCNT;
-    feedback_fresh = (uint8_t)APP_FEEDBACK_FRESH(now_ms, snapshot.sample_tick_ms,
-                           now_cycles, snapshot.sample_cycles, feedback_age_limit_cycles);
-    feedback_ok = (uint8_t)((snapshot.valid != 0U) && (snapshot.speed_valid != 0U) &&
-                           (feedback_fresh != 0U));
-    if (feedback_ok == 0U)
+    AD2S1210_GetSnapshot(&tick->rotor);
+    tick->now_ms = BoardIO_GetTickMs();
+    tick->now_cycles = DWT->CYCCNT;
+    tick->feedback_fresh = (uint8_t)APP_FEEDBACK_FRESH(
+        tick->now_ms, tick->rotor.sample_tick_ms, tick->now_cycles,
+        tick->rotor.sample_cycles, feedback_age_limit_cycles);
+    tick->feedback_ok = (uint8_t)(tick->rotor.valid && tick->rotor.speed_valid &&
+                                  tick->feedback_fresh);
+    if (!tick->feedback_ok)
     {
         app_feedback_invalid_count++;
+        if (board_output_enabled)
+            BoardSafety_LatchFault(BOARD_FAULT_FEEDBACK);
     }
+}
 
-    /* Already driving: do not wait for the command or ADC slot to trip. */
-    if ((board_output_enabled != 0U) && (feedback_ok == 0U))
-    {
-        BoardSafety_LatchFault(BOARD_FAULT_FEEDBACK);
-    }
-    /* Whole command handoff precedes every slow/fast control calculation.
-     * START before readiness is rejected now, never deferred into auto-start. */
+/* FastISR after feedback, non-null tick. Consume the current command at
+ * now_ms with pre-ADC readiness. Write this tick's provisional permit,
+ * Axis/FOC state and slow divider. The port may disable power. Submit
+ * any exit duty immediately. No return, enable or delayed start. */
+static void BeginControlCycle(FastTick *tick)
+{
+    const uint8_t offsets_ready = CurrentFeedback_IsReady();
 #if AXIS_COMMAND_BENCH_ENABLE
-    /* Software command readiness is separate from output permission. Power
-     * remains compiled out; no test frame is installed in the FOC controller. */
+    const uint32_t lockout = resolver_dynamic_test_lockout_active;
+    const uint32_t fault = board_fault_mask;
 #if DRIVE_DIAGNOSTICS_ENABLE
-    previous_permit = axis_command_permit;
-    epoch_before = axis_command_epoch;
+    tick->previous_permit = axis_command_permit;
+    tick->epoch_before = axis_command_epoch;
+    tick->ready_current = offsets_ready;
+    tick->ready_lockout = lockout;
+    tick->ready_fault = fault;
 #endif
-    ready_current = CurrentFeedback_IsReady();
-    ready_lockout = resolver_dynamic_test_lockout_active;
-    ready_fault = board_fault_mask;
-    command_bench_ready = (uint32_t)APP_CAN_ENABLE(1U, 1U,
-        ready_current, feedback_ok, ready_fault, ready_lockout);
-    command_permit = AxisCommandPort_BeginBenchCycle(now_ms, (uint8_t)command_bench_ready);
-    CommitDuty(AxisMachine_BeginCycle(NULL, ready_current, board_fault_mask));
+    /* A protocol permit never installs a Bench command in the controller. */
+    command_bench_ready = (uint32_t)APP_CAN_ENABLE(1U, 1U, offsets_ready,
+        tick->feedback_ok, fault, lockout);
+    tick->command_permit = AxisCommandPort_BeginBenchCycle(tick->now_ms, (uint8_t)command_bench_ready);
+    CommitDuty(AxisMachine_BeginCycle(NULL, offsets_ready, board_fault_mask));
 #else
-    ready = (uint8_t)APP_CAN_ENABLE(1U, power_pwm_prepared,
-        CurrentFeedback_IsReady(), feedback_ok, board_fault_mask,
-        resolver_dynamic_test_lockout_active);
-    command_frame = AxisCommandPort_BeginCycle(now_ms,
-        AxisMachine_Readiness(ready, (uint8_t)(snapshot.fault == 0U)));
-    command_permit = (uint8_t)(command_frame != NULL);
-    CommitDuty(AxisMachine_BeginCycle(command_frame, CurrentFeedback_IsReady(), board_fault_mask));
+    const uint8_t ready = (uint8_t)APP_CAN_ENABLE(1U, power_pwm_prepared,
+        offsets_ready, tick->feedback_ok, board_fault_mask, resolver_dynamic_test_lockout_active);
+    const AxisCommandFrame *frame = AxisCommandPort_BeginCycle(tick->now_ms,
+        AxisMachine_Readiness(ready, (uint8_t)(tick->rotor.fault == 0U)));
+    tick->command_permit = (uint8_t)(frame != NULL);
+    CommitDuty(AxisMachine_BeginCycle(frame, offsets_ready, board_fault_mask));
 #endif
-    if (board_fault_mask == 0U)
+    if (board_fault_mask != 0U) return;
+    OpenFOC_SetRotorFeedback(tick->rotor.position_rad, tick->rotor.speed_rpm, tick->feedback_ok);
+    if (++speed_loop_divider >= FOC_SPEED_DIVIDER)
     {
-        OpenFOC_SetRotorFeedback(snapshot.position_rad, snapshot.speed_rpm, feedback_ok);
-        speed_loop_divider++;
-        if (speed_loop_divider >= FOC_SPEED_DIVIDER)
+        speed_loop_divider = 0U;
+        AxisMachine_RunSlow();
+    }
+}
+
+/* UpdatePhaseCurrent only, while driving or holding a command. sample_ok
+ * means this tick has a raw frame. Borrow current [A, V] for this call
+ * only. NULL also covers valid offset frames. Return BOARD_FAULT_* bits
+ * or zero. No state, hardware, command or output access. */
+static uint32_t CheckRunProtection(uint8_t sample_ok, const CurrentFeedback *current)
+{
+    if (!sample_ok) return BOARD_FAULT_ADC_FRAME;
+
+    /* Add confirmed voltage/current limits here for non-NULL current. */
+    (void)current;
+    return 0U;
+}
+
+/* FastISR after the slow slot, non-null tick. Use Bench's saved codes or
+ * read Board once here (12-bit U/V/W/bus). Only fresh frames advance the
+ * offset calibration. Trip before Clarke/Park, retire the command after
+ * shutdown and submit any neutral duty. Invalidate FOC current on a miss,
+ * fault or offset frame. No return, retry, enable or retained sample. */
+static void UpdatePhaseCurrent(FastTick *tick)
+{
+    /* ADC RAW PROCESS BEGIN: tested from this production block on the host. */
+#if !AXIS_COMMAND_BENCH_ENABLE
+    tick->sample_ok = CurrentSense_TryReadRaw(&tick->raw);
+#endif
+    const CurrentFeedback *feedback = tick->sample_ok ? CurrentFeedback_Process(&tick->raw) : NULL;
+    /* ADC RAW PROCESS END */
+    if (!tick->sample_ok) app_adc_missed_count++;
+
+    if (board_output_enabled || tick->command_permit)
+    {
+        const uint32_t reason = CheckRunProtection(tick->sample_ok, feedback);
+        if (reason != 0U)
         {
-            speed_loop_divider = 0U;
-            AxisMachine_RunSlow();
+#if AXIS_COMMAND_BENCH_ENABLE && DRIVE_DIAGNOSTICS_ENABLE
+            const uint32_t capture_adc_fault = (uint32_t)((board_fault_mask == 0U) &&
+                tick->command_permit && !tick->sample_ok);
+#endif
+            BoardSafety_LatchFault(reason);
+            AxisCommandPort_CloseActive(AXIS_CMD_FAULT);
+            tick->command_permit = 0U;
+            CommitDuty(AxisMachine_Disarm(CurrentFeedback_IsReady(), board_fault_mask));
+#if AXIS_COMMAND_BENCH_ENABLE && DRIVE_DIAGNOSTICS_ENABLE
+            if (capture_adc_fault)
+                CurrentSense_CaptureFault(tick->started, previous_fast_body_entry,
+                    foc_isr_last_cycles, previous_fast_body_valid, axis_command_applied_seq);
+#endif
         }
     }
 
-    /* ADC RAW PROCESS BEGIN: tested from this production block on the host. */
-#if !AXIS_COMMAND_BENCH_ENABLE
-    sample_ok = CurrentSense_TryReadRaw(&raw);
-#endif
-    /* A calibration frame counts for ADC timing but has no phase current. */
-    const CurrentFeedback *feedback = sample_ok ? CurrentFeedback_Process(&raw) : NULL;
-    if (feedback != NULL)
+    if ((board_fault_mask == 0U) && (feedback != NULL))
     {
         const FOC_PhaseCurrent phase_current = { .ia = feedback->ia, .ib = feedback->ib };
         OpenFOC_SetPhaseCurrent(&phase_current);
@@ -807,117 +816,105 @@ void AppRuntime_FastISR(void)
     {
         OpenFOC_SetPhaseCurrent(NULL);
     }
-    /* ADC RAW PROCESS END */
-    if (sample_ok == 0U)
-    {
-        app_adc_missed_count++;
-    }
-    if ((board_output_enabled != 0U) || (command_permit != 0U))
-    {
-        const uint32_t reason = CheckRunProtection(feedback_ok, sample_ok, feedback);
-        if (reason != 0U)
-        {
-#if AXIS_COMMAND_BENCH_ENABLE && DRIVE_DIAGNOSTICS_ENABLE
-            uint32_t capture_adc_fault = (uint32_t)((board_fault_mask == 0U) &&
-                (command_permit != 0U) && (sample_ok == 0U));
-#endif
-            BoardSafety_LatchFault(reason);
-            AxisCommandPort_CloseActive(AXIS_CMD_FAULT);
-            command_permit = 0U;
-            CommitDuty(AxisMachine_Disarm(CurrentFeedback_IsReady(), board_fault_mask));
-#if AXIS_COMMAND_BENCH_ENABLE && DRIVE_DIAGNOSTICS_ENABLE
-            /* Freeze the driver's actual failed check only AFTER normal
-             * fault/disarm. No live ADC flags are reread here. */
-            if (capture_adc_fault != 0U)
-                CurrentSense_CaptureFault(started, previous_fast_body_entry,
-                    foc_isr_last_cycles, previous_fast_body_valid,
-                    axis_command_applied_seq);
-#endif
-        }
-    }
+}
 
-    if (board_fault_mask == 0U)
-    {
-        /* All control-state writes stay in this ISR after startup. */
-        CommitDuty(AxisMachine_RunFast());
-    }
-
-    /* State can veto output, never grant permission. TIM1 is the sole writer. */
-    output = AxisMachine_OutputDecision();
-
-    /* Observe existing prerequisites. This diagnostic has no control authority. */
-    if (axis_command_configured == 0U) status_inhibits |= AXIS_INHIBIT_COMMAND_CONFIG;
-    if (command_permit == 0U) status_inhibits |= AXIS_INHIBIT_NO_COMMAND;
-    if (power_pwm_prepared == 0U) status_inhibits |= AXIS_INHIBIT_PWM_NOT_PREPARED;
-    if (CurrentFeedback_IsReady() == 0U) status_inhibits |= AXIS_INHIBIT_CURRENT_OFFSETS;
-    if (snapshot.valid == 0U) status_inhibits |= AXIS_INHIBIT_POSITION;
-    if (snapshot.speed_valid == 0U) status_inhibits |= AXIS_INHIBIT_SPEED;
-    if (feedback_fresh == 0U) status_inhibits |= AXIS_INHIBIT_FEEDBACK_AGE;
-    if (sample_ok == 0U) status_inhibits |= AXIS_INHIBIT_ADC_FRAME;
-    if (resolver_dynamic_test_lockout_active != 0U) status_inhibits |= AXIS_INHIBIT_TEST_LOCKOUT;
+/* FinishControlCycle only, before masking IRQs. The completed tick must
+ * be non-null. Read readiness and feedback flags, return diagnostic
+ * AXIS_INHIBIT_* bits (zero if clear). No writes, hardware or permission. */
+static uint32_t CollectInhibits(const FastTick *tick)
+{
+    uint32_t inhibits = 0U;
+    if (!axis_command_configured) inhibits |= AXIS_INHIBIT_COMMAND_CONFIG;
+    if (!tick->command_permit) inhibits |= AXIS_INHIBIT_NO_COMMAND;
+    if (!power_pwm_prepared) inhibits |= AXIS_INHIBIT_PWM_NOT_PREPARED;
+    if (!CurrentFeedback_IsReady()) inhibits |= AXIS_INHIBIT_CURRENT_OFFSETS;
+    if (!tick->rotor.valid) inhibits |= AXIS_INHIBIT_POSITION;
+    if (!tick->rotor.speed_valid) inhibits |= AXIS_INHIBIT_SPEED;
+    if (!tick->feedback_fresh) inhibits |= AXIS_INHIBIT_FEEDBACK_AGE;
+    if (!tick->sample_ok) inhibits |= AXIS_INHIBIT_ADC_FRAME;
+    if (resolver_dynamic_test_lockout_active) inhibits |= AXIS_INHIBIT_TEST_LOCKOUT;
 #if (BOARD_POWER_STAGE_MODE == BOARD_POWER_STAGE_DISABLED)
-    status_inhibits |= AXIS_INHIBIT_POWER_DISABLED;
+    inhibits |= AXIS_INHIBIT_POWER_DISABLED;
 #endif
-    saved = __get_PRIMASK();
+    return inhibits;
+}
+
+/* FastISR on every started tick, including faults. Borrow the completed
+ * tick, never NULL. Recheck the live lease, Board veto and feedback under
+ * PRIMASK. Sole normal enable request. Publish status and rpm together.
+ * Restore IRQs before Axis completion and any final neutral overwrite.
+ * No return. A veto removes power and cannot report successful alignment. */
+static void FinishControlCycle(const FastTick *tick)
+{
+    const AxisOutputDecision output = AxisMachine_OutputDecision();
+    uint32_t inhibits = CollectInhibits(tick);
+    const uint32_t saved = __get_PRIMASK();
     __disable_irq();
 #if DRIVE_DIAGNOSTICS_ENABLE
-    critical_started = DWT->CYCCNT;
+    const uint32_t critical_started = DWT->CYCCNT;
 #endif
-    command_permit = (uint8_t)AxisCommandPort_FinalPermit(BoardIO_GetTickMs());
-    if (command_permit == 0U)
-    {
-        status_inhibits |= AXIS_INHIBIT_NO_COMMAND;
-    }
-    allow = (uint8_t)APP_CAN_ENABLE(command_permit, power_pwm_prepared,
-        CurrentFeedback_IsReady(), (uint8_t)(feedback_ok && sample_ok),
+    uint8_t permit = (uint8_t)AxisCommandPort_FinalPermit(BoardIO_GetTickMs());
+    if (!permit) inhibits |= AXIS_INHIBIT_NO_COMMAND;
+    uint8_t allow = (uint8_t)APP_CAN_ENABLE(permit, power_pwm_prepared,
+        CurrentFeedback_IsReady(), (uint8_t)(tick->feedback_ok && tick->sample_ok),
         board_fault_mask, resolver_dynamic_test_lockout_active);
-    was_enabled = board_output_enabled;
+    const uint8_t was_enabled = board_output_enabled;
     if (output.finish)
     {
-        /* A completed operation requests a fresh check before shutdown. */
-        uint32_t end_ms = BoardIO_GetTickMs();
-        uint32_t end_cycles = DWT->CYCCNT;
-        if (!APP_FEEDBACK_FRESH(end_ms, snapshot.sample_tick_ms,
-                    end_cycles, snapshot.sample_cycles, feedback_age_limit_cycles))
+        const uint32_t end_ms = BoardIO_GetTickMs();
+        const uint32_t end_cycles = DWT->CYCCNT;
+        if (!APP_FEEDBACK_FRESH(end_ms, tick->rotor.sample_tick_ms,
+                    end_cycles, tick->rotor.sample_cycles, feedback_age_limit_cycles))
         {
             allow = 0U;
-            status_inhibits |= AXIS_INHIBIT_FEEDBACK_AGE;
+            inhibits |= AXIS_INHIBIT_FEEDBACK_AGE;
         }
-        status_inhibits |= AXIS_INHIBIT_NO_COMMAND;
+        inhibits |= AXIS_INHIBIT_NO_COMMAND;
     }
     BoardSafety_SetOutputsEnabled((uint8_t)(allow && output.drive));
-    if (board_fault_mask != 0U) status_inhibits |= AXIS_INHIBIT_FAULT;
-    AxisStatus_Publish(board_output_enabled, output.aligning, status_inhibits);
+    if (board_fault_mask != 0U) inhibits |= AXIS_INHIBIT_FAULT;
+    AxisStatus_Publish(board_output_enabled, output.aligning, inhibits);
     OpenFOC_GetSpeed(&telemetry_ref_rpm, &telemetry_feedback_rpm);
     __DMB();
 #if DRIVE_DIAGNOSTICS_ENABLE
     RecordCriticalCycles(critical_started);
 #endif
     __set_PRIMASK(saved);
-    /* Commit only after the final sample, permission check and hardware
-     * shutdown. Preserve an existing expiry/fault result on a veto. */
-    if (output.finish && command_permit)
+
+    if (output.finish && permit)
     {
-        uint32_t result = AxisMachine_CompleteOperation(
+        const uint32_t result = AxisMachine_CompleteOperation(
             (uint8_t)(allow && !board_output_enabled), was_enabled, board_fault_mask);
         AxisCommandPort_CloseActive(result);
-        command_permit = 0U;
+        permit = 0U;
     }
-    /* Any final expiry/fault already removed hardware permission. Reset PI
-     * outside PRIMASK; TIM1 still owns these private control variables. */
-    CommitDuty(AxisMachine_EndCycle(command_permit, CurrentFeedback_IsReady(), board_fault_mask));
+    CommitDuty(AxisMachine_EndCycle(permit, CurrentFeedback_IsReady(), board_fault_mask));
 #if AXIS_COMMAND_BENCH_ENABLE && DRIVE_DIAGNOSTICS_ENABLE
-    /* Cold diagnostic only, after FinalPermit published the revoke and output
-     * handling completed. Its bounded copy cost is included in this ISR time. */
-    if ((previous_permit != 0U) && (command_bench_ready == 0U))
-        CaptureReadyLoss(previous_permit, epoch_before, command_bench_ready,
-                         now_cycles, now_ms, &snapshot,
-                         ready_current, ready_lockout, ready_fault);
-    previous_fast_body_entry = started;
+    if (tick->previous_permit && !command_bench_ready)
+        CaptureReadyLoss(tick->previous_permit, tick->epoch_before, command_bench_ready,
+                         tick->now_cycles, tick->now_ms, &tick->rotor,
+                         tick->ready_current, tick->ready_lockout, tick->ready_fault);
+    previous_fast_body_entry = tick->started;
     previous_fast_body_valid = 1U;
 #endif
-    elapsed = (uint32_t)(DWT->CYCCNT - started);
+}
+
+void AppRuntime_FastISR(void)
+{
+    FastTick tick;
+    tick.started = DWT->CYCCNT;
+    if (!runtime_started) return;
+
+    ReadFastFeedback(&tick);
+    BeginControlCycle(&tick);
+    UpdatePhaseCurrent(&tick);
+    if (board_fault_mask == 0U)
+        CommitDuty(AxisMachine_RunFast());
+    FinishControlCycle(&tick);
+
+    const uint32_t elapsed = (uint32_t)(DWT->CYCCNT - tick.started);
     foc_isr_last_cycles = elapsed;
     if (elapsed > foc_isr_max_cycles) foc_isr_max_cycles = elapsed;
     if (elapsed > foc_isr_budget_cycles) foc_isr_overrun_count++;
 }
+/* FAST TICK END */

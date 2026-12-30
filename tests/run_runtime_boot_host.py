@@ -651,24 +651,36 @@ int main(void)
 """
 
 
+def fast_tick_body(source):
+    """Read the same private TIM1 stages as the Axis fixture, including helpers."""
+    begin, end = "/* FAST TICK BEGIN */", "/* FAST TICK END */"
+    assert source.count(begin) == source.count(end) == 1
+    return source.split(begin, 1)[1].split(end, 1)[0]
+
+
+def fast_function(source, name):
+    """Extract one production definition without relying on file order."""
+    match = re.search(r"(?ms)^(?:static )?(?:void|uint32_t) " + name + r"\([^;{]*\)\n\{.*?^\}", source)
+    assert match, name
+    return match[0]
+
+
 def check_adc_runtime_order(repo, source):
     """Source-order evidence only: this is not an execution/IRQ interleaving model."""
     assert source.count("CurrentSense_CaptureFault(") == 1
-    fault_start = source.index("    if ((board_output_enabled != 0U) || (command_permit != 0U))")
-    capture_at = source.index("CurrentSense_CaptureFault(", fault_start)
-    gate = source[fault_start:capture_at]
-    positions = [gate.index(text) for text in (
-        "reason = CheckRunProtection(feedback_ok, sample_ok, feedback);",
+    current = fast_function(source, "UpdatePhaseCurrent")
+    positions = [current.index(text) for text in (
+        "CurrentFeedback_Process(", "if (board_output_enabled || tick->command_permit)",
+        "reason = CheckRunProtection(tick->sample_ok, feedback);",
         "uint32_t capture_adc_fault =", "BoardSafety_LatchFault(reason);",
-        "AxisCommandPort_CloseActive(AXIS_CMD_FAULT);", "command_permit = 0U;",
-        "CommitDuty(AxisMachine_Disarm(CurrentFeedback_IsReady(), board_fault_mask));", "if (capture_adc_fault != 0U)")]
+        "AxisCommandPort_CloseActive(AXIS_CMD_FAULT);", "tick->command_permit = 0U;",
+        "CommitDuty(AxisMachine_Disarm(CurrentFeedback_IsReady(), board_fault_mask));",
+        "if (capture_adc_fault)", "CurrentSense_CaptureFault(", "OpenFOC_SetPhaseCurrent(")]
     assert positions == sorted(positions)
-    assert re.search(r"capture_adc_fault\s*=.*?board_fault_mask == 0U.*?command_permit != 0U.*?sample_ok == 0U", gate, re.S)
-    protection = source.split("static uint32_t CheckRunProtection(", 1)[1].split("\n}", 1)[0]
-    assert "if (sample_ok == 0U) reason |= BOARD_FAULT_ADC_FRAME;" in protection
-    assert "if (rotor_ok == 0U) reason |= BOARD_FAULT_FEEDBACK;" in protection
+    assert re.search(r"capture_adc_fault\s*=.*?board_fault_mask == 0U.*?tick->command_permit && !tick->sample_ok", current, re.S)
+    protection = fast_function(source, "CheckRunProtection")
+    assert "BOARD_FAULT_ADC_FRAME" in protection and "BOARD_FAULT_FEEDBACK" not in protection
     assert not re.search(r"\b(?:Board\w+_|Axis\w+_|OpenFOC_)\w+\s*\(", protection)
-    assert source.index("OpenFOC_SetPhaseCurrent(") < fault_start
     safety = (repo / "App/Board/board_safety.c").read_text(encoding="utf-8")
     latch = safety.split("void BoardSafety_LatchFault(uint32_t reason)", 1)[1].split("\n}", 1)[0]
     assert (latch.index("BoardSafety_DisableOutputs();") < latch.index("board_fault_mask |= reason;")
@@ -713,8 +725,9 @@ def check_board_boundaries(repo, source):
     code = comments.sub("", source)
     commit = code.split("static void CommitDuty(", 1)[1].split("\n}", 1)[0]
     assert code.count("BoardPWM_WriteDuty(") == commit.count("BoardPWM_WriteDuty(") == 1
-    fast = code.split("void AppRuntime_FastISR(void)", 1)[1].split("\n}", 1)[0]
-    assert code.count("BoardSafety_SetOutputsEnabled(") == fast.count("BoardSafety_SetOutputsEnabled(") == 1
+    finish = fast_function(code, "FinishControlCycle")
+    assert code.count("BoardSafety_SetOutputsEnabled(") == finish.count("BoardSafety_SetOutputsEnabled(") == 1
+    assert code.count("FinishControlCycle(") == 2
     startup = code.split("void AppRuntime_TaskStart(void)", 1)[1].split("\n}", 1)[0]
     assert (startup.index("BoardPWM_StartTrigger();") < startup.index("runtime_started = 1U;")
             < startup.index("__DMB();", startup.index("runtime_started = 1U;"))
@@ -1170,6 +1183,19 @@ static void ObservePark(float *id, float *iq, float alpha, float beta, float sin
 #undef fast_sin_cos
 #undef park
 
+/* No command permit in this isolated ADC fixture. A trip here is a test
+ * failure. The complete ISR fixture separately exercises the fault path. */
+#include "ad2s1210.h"
+#include "board_safety.h"
+volatile uint32_t board_fault_mask;
+volatile uint8_t board_output_enabled;
+static unsigned app_adc_missed_count;
+#define BoardSafety_LatchFault(...) CHECK(0)
+#define AxisCommandPort_CloseActive(...) CHECK(0)
+#define CommitDuty(...) CHECK(0)
+#define CurrentSense_CaptureFault(...) CHECK(0)
+#include "runtime_adc_process_under_test.h"
+
 /* Host feedback tests only, one simulated ISR at a time, no hardware.
  * Iteration calls SetHardware with borrowed U/V/W/bus codes and readiness
  * (0/1) for each slot. Use the two supplied angles in radians, update the
@@ -1185,8 +1211,8 @@ static uint8_t Iteration(uint8_t early_ready, uint8_t late_ready,
                          const uint16_t first[4], const uint16_t later[4],
                          float early_angle, float late_angle)
 {
-    CurrentRaw raw = {0xEEEEU, 0xEEEEU, 0xEEEEU, 0xEEEEU};
-    uint8_t sample_ok;
+    FastTick iteration = { .raw = {0xEEEEU, 0xEEEEU, 0xEEEEU, 0xEEEEU} };
+    FastTick *tick = &iteration;
     foc.runtime.theta_e = early_angle;
     event_count = clear_count = 0U;
     SetHardware(first, early_ready); phase = 1U;
@@ -1198,10 +1224,10 @@ static uint8_t Iteration(uint8_t early_ready, uint8_t late_ready,
      * These are external changes, not a substitute for the feedback algorithm. */
     SetHardware(later, late_ready); foc.runtime.theta_e = late_angle;
     phase = 3U;
-#include "runtime_adc_process_under_test.h"
-    if (sample_ok) CheckReadOnce();
-    else CheckMiss(&raw, 1U);
-    return sample_ok;
+    UpdatePhaseCurrent(tick);
+    if (tick->sample_ok) CheckReadOnce();
+    else CheckMiss(&tick->raw, 1U);
+    return tick->sample_ok;
 }
 static void CheckMissingDoesNotAdvance(void)
 {
@@ -1325,6 +1351,11 @@ int main(void)
     CheckMissingDoesNotAdvance();
     CHECK(Iteration(1U, 1U, zero, zero, 0.0f, 0.0f) == 1U);
     CHECK(foc.feedback.current_valid && foc.feedback.id_a == 0.0f && foc.feedback.iq_a == 0.0f);
+    /* Keep consuming ADC frames but skip transforms after a latched fault. */
+    board_fault_mask = BOARD_FAULT_OUTPUT_GUARD;
+    unsigned transforms = clarke_calls;
+    CHECK(Iteration(1U, 1U, sample, sample, 0.1f, 0.2f) == 1U);
+    CHECK(!foc.feedback.current_valid && clarke_calls == transforms && park_calls == transforms);
 #if AXIS_COMMAND_BENCH_ENABLE
     printf("PASS: %u Bench early-ADC processing assertions (actual runtime/feedback/TryReadRaw and math)\n", assertions);
 #else
@@ -1665,41 +1696,40 @@ int main(void)
 
 
 def check_early_adc_order(source):
-    """Runner only, after the ADC fixtures. Inspect Runtime source text without
-    mutation or hardware access. Return the pass summary or raise on drift."""
-    fast = source.split("void AppRuntime_FastISR(void)", 1)[1]
-    order = [fast.index(text) for text in (
-        "BoardSafety_OutputGuardOK(power_pwm_prepared)", "BoardSafety_LatchFault(BOARD_FAULT_OUTPUT_GUARD);",
-        "BoardSafety_DisableOutputs();",
-        "/* ADC EARLY READ BEGIN", "AD2S1210_GetSnapshot(&snapshot);",
-        "BoardSafety_LatchFault(BOARD_FAULT_FEEDBACK);", "AxisCommandPort_BeginCycle(",
-        "OpenFOC_SetRotorFeedback(", "AxisMachine_RunSlow();",
-        "/* ADC RAW PROCESS BEGIN", "CheckRunProtection(feedback_ok, sample_ok, feedback);")]
-    assert order == sorted(order)
-    # Admission, execution mode and completion reason must stay inside Axis.
-    assert not any(token in fast for token in (
+    """Check orchestrator order and each stage, independent of definition order."""
+    fast = fast_tick_body(source)
+    stages = {
+        "AppRuntime_FastISR": ("DWT->CYCCNT", "if (!runtime_started) return;", "ReadFastFeedback(",
+            "BeginControlCycle(", "UpdatePhaseCurrent(", "if (board_fault_mask == 0U)",
+            "CommitDuty(AxisMachine_RunFast());", "FinishControlCycle(", "foc_isr_last_cycles ="),
+        "ReadFastFeedback": ("BoardSafety_OutputGuardOK(", "BoardSafety_LatchFault(BOARD_FAULT_OUTPUT_GUARD);",
+            "BoardSafety_DisableOutputs();", "/* ADC EARLY READ BEGIN", "AD2S1210_GetSnapshot(",
+            "BoardSafety_LatchFault(BOARD_FAULT_FEEDBACK);"),
+        "BeginControlCycle": ("CurrentFeedback_IsReady()", "AxisCommandPort_BeginBenchCycle(",
+            "CommitDuty(AxisMachine_BeginCycle(NULL, offsets_ready, board_fault_mask));",
+            "AxisCommandPort_BeginCycle(", "AxisMachine_Readiness(",
+            "CommitDuty(AxisMachine_BeginCycle(frame, offsets_ready, board_fault_mask));",
+            "OpenFOC_SetRotorFeedback(", "AxisMachine_RunSlow();"),
+        "FinishControlCycle": ("AxisMachine_OutputDecision();", "CollectInhibits(", "__disable_irq();",
+            "AxisCommandPort_FinalPermit(", "APP_CAN_ENABLE(", "was_enabled = board_output_enabled;",
+            "if (output.finish)", "APP_FEEDBACK_FRESH(end_ms,",
+            "BoardSafety_SetOutputsEnabled((uint8_t)(allow && output.drive));", "AxisStatus_Publish(",
+            "OpenFOC_GetSpeed(", "__set_PRIMASK(saved);", "if (output.finish && permit)",
+            "AxisMachine_CompleteOperation(", "AxisCommandPort_CloseActive(result);",
+            "CommitDuty(AxisMachine_EndCycle(", "CaptureReadyLoss(")
+    }
+    for name, tokens in stages.items():
+        body = fast_function(fast, name)
+        positions = [body.index(text) for text in tokens]
+        assert positions == sorted(positions), name
+    code = re.sub(r"/\*.*?\*/|//[^\n]*", "", fast, flags=re.S)
+    assert not any(token in code for token in (
         "AXIS_STATE_", "AxisMachine_State(", "AxisMachine_ElectricalReady(",
         "AxisMachine_CalibrationDue(", "AxisMachine_CompleteCalibration(",
         "AXIS_CMD_CALIBRATED", "AXIS_CMD_CALIBRATE_ELECTRICAL", "->opcode", "readiness."))
-    assert "AxisMachine_Readiness(" in fast and "AxisCommandPort_BeginBenchCycle(" in fast
-    # Both targets retain their own command boundary. Bench always feeds
-    # NULL to the state machine, even when its protocol test has a permit.
-    assert "CommitDuty(AxisMachine_BeginCycle(NULL, ready_current, board_fault_mask));" in fast
-    assert "CommitDuty(AxisMachine_BeginCycle(command_frame, CurrentFeedback_IsReady(), board_fault_mask));" in fast
-    order = [fast.index(text) for text in (
-        "AxisMachine_BeginCycle(", "OpenFOC_SetRotorFeedback(", "AxisMachine_RunSlow();",
-        "/* ADC RAW PROCESS BEGIN", "OpenFOC_SetPhaseCurrent(", "CommitDuty(AxisMachine_RunFast());",
-        "output = AxisMachine_OutputDecision();", "AxisCommandPort_FinalPermit(",
-        "was_enabled = board_output_enabled;", "if (output.finish)", "APP_FEEDBACK_FRESH(end_ms,",
-        "BoardSafety_SetOutputsEnabled((uint8_t)(allow && output.drive));",
-        "AxisStatus_Publish(", "__set_PRIMASK(saved);", "if (output.finish && command_permit)",
-        "AxisMachine_CompleteOperation(", "AxisCommandPort_CloseActive(result);",
-        "CommitDuty(AxisMachine_EndCycle(")]
-    assert order == sorted(order)
-    # Both extracted blocks run against the driver. Exclude additional reads
-    # elsewhere in the ISR, outside the code exercised by the two fixtures.
     assert fast.count("CurrentSense_TryReadRaw(") == 2
     return "PASS: source order for Bench early ADC, Axis slow/fast, final permit, output, status and late reset. Axis owns operation policy. Physical sampling time not covered.\n"
+
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
@@ -1785,7 +1815,7 @@ def main():
     assert can.index("AxisCommandPort_ObserveTime();") < can.index("CanLink_Poll();")
     axis = source.split("void AppRuntime_AxisStep(void)", 1)[1].split("\n}", 1)[0]
     assert axis.index("__disable_irq();") < axis.index("AxisMachine_TaskStep();") < axis.index("__set_PRIMASK(saved);") < axis.index("PreparePowerPWM();")
-    fast = source.split("void AppRuntime_FastISR(void)", 1)[1].split("\n}", 1)[0]
+    fast = fast_tick_body(source)
     assert all(x not in fast for x in ("AxisMachine_TaskStep(", "osThread", "osDelay", "AD2S1210_Run_", "CanLink_Poll("))
     milestones = [background.index(token) for token in (
         "entry_cycles = DWT->CYCCNT", "AD2S1210_Run_1kHz();", "work_timing.acquisition_end_cycles = DWT->CYCCNT",
@@ -1913,7 +1943,10 @@ def main():
     assert source.count(early_begin) == source.count(early_end) == 1
     assert source.count(process_begin) == source.count(process_end) == 1
     early_block = source.split(early_begin, 1)[1].split(early_end, 1)[0]
-    process_block = source.split(process_begin, 1)[1].split(process_end, 1)[0]
+    fast = fast_tick_body(source)
+    tick_type = re.search(r"typedef struct \{.*?\} FastTick;", fast, re.S)[0]
+    process_block = "\n".join((tick_type, fast_function(fast, "CheckRunProtection"),
+                                fast_function(fast, "UpdatePhaseCurrent")))
     for name, content in (("runtime_adc_early_under_test.h", early_block),
                           ("runtime_adc_process_under_test.h", process_block)):
         (out / name).write_text(content, encoding="utf-8", newline="\n")
